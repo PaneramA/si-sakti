@@ -1,0 +1,210 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const actions = vi.hoisted(() => ({ savePlan: vi.fn(), duplicatePlan: vi.fn(), archivePlan: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
+vi.mock("../../app/(protected)/rph/workflow-actions", () => ({ savePlan: actions.savePlan, duplicatePlan: actions.duplicatePlan, archivePlan: actions.archivePlan }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: actions.replace, refresh: actions.refresh }) }));
+
+import { RphEditor, type RphEditorProps } from "../../components/rph/rph-editor";
+import { RphDetail } from "../../components/rph/rph-detail";
+
+const props: RphEditorProps = {
+  today: "2026-09-16",
+  groups: [{ id: "group-1", name: "Kelompok B" }],
+  objectives: [{ id: "obj-1", code: "NA-1", title: "Mengenal tanaman" }],
+  templates: [{ id: "template-1", name: "Kebun", planLabel: "RPPH", theme: "Alam", subtheme: "Tanaman", opening: "Salam", mainActivities: "Menanam", closing: "Berbagi", materials: "Biji", assessmentFocus: "Kerja sama", assessmentTechniques: "Observasi" }],
+};
+const plan = { id: "plan-1", learningGroupId: "group-1", templateId: null, date: "2026-09-16", session: "Pagi", planLabel: "RPH" as const, theme: "Lingkunganku", subtheme: "Kebun", durationMinutes: 90, opening: "Salam", mainActivities: "Menanam", closing: "Berbagi", materials: "Biji", assessmentFocus: "Kerja sama", assessmentTechniques: "Observasi", objectiveIds: ["obj-1"], status: "READY" as const, reflectionSuccess: null, reflectionResponse: null, reflectionFollowUp: null };
+
+describe("RPH editor", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    vi.clearAllMocks();
+  });
+  afterEach(() => { act(() => root.unmount()); container.remove(); });
+
+  async function submit(status: string) {
+    const button = container.querySelector<HTMLButtonElement>(`button[value="${status}"]`)!;
+    await act(async () => { button.form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button })); });
+  }
+
+  async function clickFormButton(label: string) {
+    const button = Array.from(container.querySelectorAll<HTMLButtonElement>("form button"))
+      .find((candidate) => candidate.textContent?.trim() === label);
+    expect(button, `form button ${label}`).toBeDefined();
+    await act(async () => button!.click());
+  }
+
+  async function goToStage(stage: number) {
+    for (let current = 1; current < stage; current += 1) await clickFormButton("Lanjut");
+  }
+
+  it("shows one stage at a time and navigates between the five labelled stages", async () => {
+    await act(async () => root.render(<RphEditor {...props} />));
+
+    expect(container.querySelector("legend")?.textContent).toBe("1. Identitas");
+    expect(container.querySelectorAll("legend")).toHaveLength(1);
+    expect(container.querySelector('select[name="templateId"]')).not.toBeNull();
+    expect(container.querySelector('input[name="objectiveIds"]')).toBeNull();
+    expect(container.querySelector('textarea[name="opening"]')).toBeNull();
+    expect(container.querySelector('nav[aria-label="Tahapan pengisian RPH"] [aria-current="step"]')?.textContent).toContain("Identitas");
+    expect(Array.from(container.querySelectorAll('nav[aria-label="Tahapan pengisian RPH"] li'), (node) => node.textContent)).toEqual([
+      expect.stringContaining("Identitas"),
+      expect.stringContaining("Tujuan"),
+      expect.stringContaining("Kegiatan"),
+      expect.stringContaining("Asesmen"),
+      expect.stringContaining("Tinjau & simpan"),
+    ]);
+    expect(Array.from(container.querySelectorAll<HTMLButtonElement>("form button"), (button) => button.textContent?.trim())).toEqual(["Kembali", "Lanjut"]);
+    expect(Array.from(container.querySelectorAll<HTMLButtonElement>("form button")).find((button) => button.textContent?.trim() === "Kembali")?.disabled).toBe(true);
+
+    await clickFormButton("Lanjut");
+    expect(container.querySelector("legend")?.textContent).toBe("2. Tujuan");
+    expect(container.querySelector('select[name="templateId"]')).toBeNull();
+    expect(container.querySelector('input[name="objectiveIds"]')).not.toBeNull();
+    expect(container.querySelector('nav[aria-label="Tahapan pengisian RPH"] [aria-current="step"]')?.textContent).toContain("Tujuan");
+
+    await clickFormButton("Kembali");
+    expect(container.querySelector("legend")?.textContent).toBe("1. Identitas");
+  });
+
+  it("shows workflow actions only on the review stage for each status", async () => {
+    const cases = [
+      { status: "DRAFT" as const, expected: ["Simpan draf", "Tandai siap digunakan"] },
+      { status: "READY" as const, expected: ["Simpan perubahan", "Tandai selesai"] },
+      { status: "DONE" as const, expected: ["Simpan refleksi"] },
+    ];
+
+    for (const { status, expected } of cases) {
+      await act(async () => root.render(<RphEditor key={status} {...props} plan={{ ...plan, status }} />));
+      expect(container.querySelector('form button[type="submit"]')).toBeNull();
+      await goToStage(5);
+      expect(container.querySelector("legend")?.textContent).toBe("5. Tinjau & simpan");
+      const actions = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('form button[type="submit"]'),
+        (button) => ({ label: button.textContent, status: button.value }),
+      );
+      expect(actions.map(({ label }) => label)).toEqual(expected);
+      expect(actions.map(({ status: value }) => value)).toEqual(
+        status === "DRAFT" ? ["DRAFT", "READY"] : status === "READY" ? ["READY", "DONE"] : ["DONE"],
+      );
+    }
+  });
+
+  it("sends incomplete drafts explicitly and renders server READY validation inline", async () => {
+    actions.savePlan.mockResolvedValueOnce({ ok: true, value: { id: "plan-new", status: "DRAFT" } });
+    await act(async () => root.render(<RphEditor {...props} />));
+    await goToStage(5);
+    await submit("DRAFT");
+    expect(actions.savePlan).toHaveBeenLastCalledWith(expect.objectContaining({ status: "DRAFT", objectiveIds: [], mainActivities: "", assessmentFocus: "" }));
+    expect(container.textContent).toContain("berhasil disimpan");
+    actions.savePlan.mockResolvedValueOnce({ ok: false, message: "Pilih tujuan aktif, isi kegiatan inti, dan fokus asesmen sebelum menandai siap." });
+    await submit("READY");
+    expect(actions.savePlan).toHaveBeenLastCalledWith(expect.objectContaining({ id: "plan-new", status: "READY" }));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("tujuan aktif");
+  });
+
+  it("applies reusable template fields without changing identity or objectives", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-1", status: "DRAFT" } });
+    await act(async () => root.render(<RphEditor {...props} plan={plan} />));
+    const selector = container.querySelector<HTMLSelectElement>('select[name="templateId"]')!;
+    await act(async () => { selector.value = "template-1"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await goToStage(5);
+    await submit("READY");
+    expect(actions.savePlan).toHaveBeenCalledWith(expect.objectContaining({ templateId: "template-1", opening: "Salam", theme: "Alam", planLabel: "RPH", date: "2026-09-16", learningGroupId: "group-1", session: "Pagi", durationMinutes: 90, objectiveIds: ["obj-1"] }));
+  });
+
+  it("allows READY to finish without reflection and retains reflection controls for DONE", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-1", status: "DONE" } });
+    await act(async () => root.render(<RphEditor {...props} plan={plan} />));
+    await goToStage(5);
+    for (const text of ["Tandai selesai", "Yang berjalan baik", "Respons anak", "Tindak lanjut"]) expect(container.textContent).toContain(text);
+    await submit("DONE");
+    expect(actions.savePlan).toHaveBeenCalledWith(expect.objectContaining({ status: "DONE", reflectionSuccess: "", reflectionResponse: "", reflectionFollowUp: "" }));
+    expect(container.textContent).toContain("Refleksi belum diisi");
+    expect(container.querySelector('button[value="DONE"]')?.textContent).toContain("Simpan refleksi");
+  });
+
+  it("preselects legacy template techniques and removes them completely when unchecked", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-new", status: "DRAFT" } });
+    await act(async () => root.render(<RphEditor {...props} templates={[{ ...props.templates[0], assessmentTechniques: "observasi dan catatan anekdot." }]} />));
+    const selector = container.querySelector<HTMLSelectElement>('select[name="templateId"]')!;
+    await act(async () => { selector.value = "template-1"; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    await goToStage(4);
+    for (const value of ["Observasi", "Catatan anekdot"]) {
+      const checkbox = container.querySelector<HTMLInputElement>(`input[value="${value}"]`)!;
+      expect(checkbox.checked).toBe(true);
+      await act(async () => checkbox.click());
+    }
+    await clickFormButton("Lanjut");
+    await submit("DRAFT");
+    expect(actions.savePlan).toHaveBeenLastCalledWith(expect.objectContaining({ assessmentTechniques: "" }));
+  });
+
+  it("shows a retained archived template reference without making it a new selection", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: plan.id, status: "DRAFT" } });
+    await act(async () => root.render(<RphEditor {...props} templates={[]} plan={{ ...plan, templateId: "archived-template" }} />));
+    const selector = container.querySelector<HTMLSelectElement>('select[name="templateId"]')!;
+    expect(selector.value).toBe("archived-template");
+    expect(selector.selectedOptions[0].disabled).toBe(true);
+    expect(selector.selectedOptions[0].textContent).toContain("diarsipkan");
+    await goToStage(5);
+    await submit("READY");
+    expect(actions.savePlan).toHaveBeenLastCalledWith(expect.objectContaining({ templateId: "archived-template" }));
+    for (let stage = 5; stage > 1; stage -= 1) await clickFormButton("Kembali");
+    const liveSelector = container.querySelector<HTMLSelectElement>('select[name="templateId"]')!;
+    await act(async () => { liveSelector.value = ""; liveSelector.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(liveSelector.querySelector('option[value="archived-template"]')).toBeNull();
+  });
+
+  it("requires archive confirmation and displays friendly duplicate collisions", async () => {
+    actions.duplicatePlan.mockResolvedValue({ ok: false, message: "RPH untuk kelompok, tanggal, dan sesi tersebut sudah ada. Pilih sesi lain." });
+    actions.archivePlan.mockResolvedValue({ ok: true, value: null });
+    await act(async () => root.render(<RphEditor {...props} plan={plan} />));
+    const buttons = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+    await act(async () => buttons().find((button) => button.textContent === "Duplikasi RPH")!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Pilih sesi lain");
+    await act(async () => buttons().find((button) => button.textContent === "Arsipkan RPH")!.click());
+    expect(actions.archivePlan).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="group"][aria-label="Konfirmasi arsip"]')).not.toBeNull();
+    await act(async () => buttons().find((button) => button.textContent === "Ya, arsipkan")!.click());
+    expect(actions.archivePlan).toHaveBeenCalledWith({ planId: "plan-1" });
+  });
+
+  it("prints structured detail without mutation controls", () => {
+    const html = renderToStaticMarkup(<RphDetail plan={{ ...plan, groupName: "Kelompok B", creatorName: "Bu Ani", objectives: [{ id: "obj-1", code: "NA-1", title: "Mengenal tanaman" }], reflectionSuccess: "Anak bekerja sama" }} />);
+    for (const text of ["Kelompok B", "Mengenal tanaman", "Menanam", "Kerja sama", "Anak bekerja sama", "Cetak / Simpan PDF"]) expect(html).toContain(text);
+    expect(html).not.toMatch(/Simpan draf|Arsipkan|Duplikasi|setujui|persetujuan|approval/i);
+  });
+
+  it("prevents overlapping saves while a request is pending", async () => {
+    let resolveSave!: (value: unknown) => void;
+    actions.savePlan.mockImplementation(() => new Promise((resolve) => { resolveSave = resolve; }));
+    await act(async () => root.render(<RphEditor {...props} />));
+    await goToStage(5);
+    await submit("DRAFT");
+    await submit("READY");
+    expect(actions.savePlan).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("fieldset")?.disabled).toBe(true);
+    await act(async () => resolveSave({ ok: true, value: { id: "plan-new", status: "DRAFT" } }));
+    expect(container.querySelector("fieldset")?.disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("berhasil disimpan");
+  });
+
+  it("opens browser print from the detail print control", async () => {
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    try {
+      await act(async () => root.render(<RphDetail plan={{ ...plan, groupName: "Kelompok B", creatorName: "Bu Ani", objectives: [] }} />));
+      const button = container.querySelector<HTMLButtonElement>("button[data-print-hidden]")!;
+      await act(async () => button.click());
+      expect(print).toHaveBeenCalledOnce();
+    } finally { print.mockRestore(); }
+  });
+});

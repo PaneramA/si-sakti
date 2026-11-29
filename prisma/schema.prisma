@@ -1,0 +1,273 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MembershipRole {
+  SUPERUSER
+  PRINCIPAL
+  TEACHER
+}
+
+enum ModuleKey {
+  DASHBOARD
+  STUDENTS
+  RPH
+  FINANCE
+  INVENTORY
+  USERS
+}
+
+enum PermissionLevel {
+  NONE
+  VIEW
+  MANAGE
+}
+
+enum LearningObjectiveElement {
+  NILAI_AGAMA_DAN_BUDI_PEKERTI
+  JATI_DIRI
+  DASAR_LITERASI_MATEMATIKA_SAINS_TEKNOLOGI_REKAYASA_DAN_SENI
+}
+
+enum RphPlanLabel {
+  RPH
+  RPPH
+  MODUL_AJAR
+}
+
+enum RphPlanStatus {
+  DRAFT
+  READY
+  DONE
+  ARCHIVED
+}
+
+model User {
+  id            String             @id @default(cuid())
+  email         String             @unique
+  emailVerified Boolean            @default(false)
+  image         String?
+  activeSchoolId String?
+  passwordHash  String?
+  name          String
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  memberships   SchoolMembership[]
+  auditLogs     AuditLog[]         @relation("AuditActor")
+  sessions      Session[]
+  accounts      Account[]
+  activeSchool  School?            @relation("ActiveSchool", fields: [activeSchoolId], references: [id], onDelete: SetNull)
+
+  @@index([activeSchoolId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+model School {
+  id                 String              @id @default(cuid())
+  name               String
+  slug               String              @unique
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  memberships        SchoolMembership[]
+  auditLogs          AuditLog[]
+  activeUsers        User[]              @relation("ActiveSchool")
+  learningGroups     LearningGroup[]
+  learningObjectives LearningObjective[]
+  rphTemplates       RphTemplate[]
+  rphPlans           RphPlan[]
+}
+
+model SchoolMembership {
+  id              String             @id @default(cuid())
+  userId          String
+  schoolId        String
+  role            MembershipRole
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  school          School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  permissions     ModulePermission[]
+  createdRphPlans RphPlan[]          @relation("RphPlanCreator")
+
+  @@unique([userId, schoolId])
+  @@unique([schoolId, id])
+  @@index([schoolId])
+}
+
+model ModulePermission {
+  id           String           @id @default(cuid())
+  membershipId String
+  module       ModuleKey
+  level        PermissionLevel  @default(NONE)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  membership   SchoolMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@unique([membershipId, module])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String
+  schoolId    String?
+  action      String
+  entityType  String
+  entityId    String
+  metadata    Json
+  createdAt   DateTime @default(now())
+  actor       User     @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  school      School?  @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, createdAt])
+  @@index([schoolId, createdAt])
+}
+
+model LearningGroup {
+  id        String    @id @default(cuid())
+  schoolId  String
+  name      String
+  ageBand   String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  rphPlans  RphPlan[]
+
+  @@unique([schoolId, id])
+}
+
+model LearningObjective {
+  id                String                   @id @default(cuid())
+  schoolId          String
+  element           LearningObjectiveElement
+  code              String
+  title             String
+  description       String
+  active            Boolean                  @default(true)
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+  school            School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  rphPlanObjectives RphPlanObjective[]
+
+  @@unique([schoolId, id])
+}
+
+model RphTemplate {
+  id                   String       @id @default(cuid())
+  schoolId             String
+  name                 String
+  planLabel            RphPlanLabel
+  theme                String
+  subtheme             String
+  opening              String
+  mainActivities       String
+  closing              String
+  materials            String
+  assessmentFocus      String
+  assessmentTechniques String
+  archivedAt           DateTime?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+  school               School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  rphPlans             RphPlan[]
+
+  @@unique([schoolId, id])
+}
+
+model RphPlan {
+  id                   String             @id @default(cuid())
+  schoolId             String
+  learningGroupId      String
+  creatorMembershipId  String
+  templateId           String?
+  date                 DateTime           @db.Date
+  session              String             @default("Pagi")
+  planLabel            RphPlanLabel
+  theme                String
+  subtheme             String
+  durationMinutes      Int
+  opening              String
+  mainActivities       String
+  closing              String
+  materials            String
+  assessmentFocus      String
+  assessmentTechniques String
+  status               RphPlanStatus      @default(DRAFT)
+  reflectionSuccess    String?
+  reflectionResponse   String?
+  reflectionFollowUp   String?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  school               School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  learningGroup        LearningGroup      @relation(fields: [schoolId, learningGroupId], references: [schoolId, id], onDelete: Restrict)
+  creatorMembership    SchoolMembership   @relation("RphPlanCreator", fields: [schoolId, creatorMembershipId], references: [schoolId, id], onDelete: Cascade)
+  template             RphTemplate?       @relation(fields: [schoolId, templateId], references: [schoolId, id], onDelete: Restrict)
+  objectives           RphPlanObjective[]
+
+  @@unique([schoolId, learningGroupId, date, session])
+  @@unique([schoolId, id])
+  @@index([schoolId, date])
+  @@index([creatorMembershipId, date])
+  @@index([learningGroupId])
+  @@index([templateId])
+}
+
+model RphPlanObjective {
+  schoolId    String
+  planId      String
+  objectiveId String
+  plan        RphPlan           @relation(fields: [schoolId, planId], references: [schoolId, id], onDelete: Cascade)
+  objective   LearningObjective @relation(fields: [schoolId, objectiveId], references: [schoolId, id], onDelete: Cascade)
+
+  @@id([planId, objectiveId])
+  @@index([schoolId, planId])
+  @@index([objectiveId])
+}

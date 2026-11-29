@@ -1,0 +1,72 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+
+const actions = vi.hoisted(() => ({ saveRphPlan: vi.fn(), duplicateRphPlan: vi.fn(), archiveRphPlan: vi.fn() }));
+vi.mock("../../app/(protected)/rph/actions", () => actions);
+vi.mock("../../lib/db", () => ({ db: {} }));
+vi.mock("../../lib/school-context", () => ({ requireActiveMembership: vi.fn() }));
+
+import { archivePlan, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
+import type { SaveRphPlanInput } from "../../app/(protected)/rph/actions";
+import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph";
+
+const input: SaveRphPlanInput = {
+  learningGroupId: "group-1", date: "2026-09-16", session: "Pagi", planLabel: "RPH",
+  theme: "", subtheme: "", durationMinutes: 90, opening: "", mainActivities: "", closing: "",
+  materials: "", assessmentFocus: "", assessmentTechniques: "", objectiveIds: [], status: "DRAFT",
+};
+
+describe("RPH workflow feedback", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it("returns serializable saved identity and delegates the explicit status unchanged", async () => {
+    actions.saveRphPlan.mockResolvedValue({ id: "plan-1", status: "DRAFT" });
+    const result = await savePlan(input);
+    expect(result).toEqual({ ok: true, value: { id: "plan-1", status: "DRAFT" } });
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+    expect(actions.saveRphPlan).toHaveBeenCalledWith(input);
+  });
+
+  it("turns incomplete READY validation into actionable inline guidance", async () => {
+    actions.saveRphPlan.mockRejectedValue(new RphPlanValidationError());
+    const result = await savePlan({ ...input, status: "READY" });
+    expect(result).toEqual({ ok: false, message: expect.stringMatching(/tujuan aktif.*kegiatan inti.*fokus asesmen/) });
+  });
+
+  it("turns invalid status transitions into serializable workflow guidance", async () => {
+    actions.saveRphPlan.mockRejectedValue(new RphPlanStatusTransitionError());
+    const result = await savePlan({ ...input, status: "DONE" });
+    expect(result).toEqual({
+      ok: false,
+      message: expect.stringMatching(/urutan.*Draf.*Siap.*Selesai/i),
+    });
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+  });
+
+  it("preserves friendly duplicate collision guidance", async () => {
+    actions.duplicateRphPlan.mockRejectedValue(new RphPlanConflictError());
+    expect(await duplicatePlan({ planId: "plan-1", date: "2026-09-16", session: "Pagi" })).toEqual({ ok: false, message: expect.stringContaining("Pilih sesi lain") });
+  });
+
+  it.each([
+    new RphAuthorizationError("RPH_MANAGE_REQUIRED", "Izin kelola RPH diperlukan."),
+    new RphRecordNotFoundError(),
+  ])("returns safe domain failure from archive without reporting success: %s", async (error) => {
+    actions.archiveRphPlan.mockRejectedValue(error);
+    expect(await archivePlan({ planId: "plan-1" })).toEqual({ ok: false, message: error.message });
+  });
+
+  it("returns JSON-safe null for successful archive", async () => {
+    actions.archiveRphPlan.mockResolvedValue(undefined);
+    expect(await archivePlan({ planId: "plan-1" })).toEqual({ ok: true, value: null });
+  });
+
+  it("does not expose validation input or unexpected internal errors", async () => {
+    const invalid = z.string().safeParse(123);
+    actions.saveRphPlan.mockRejectedValueOnce(invalid.error).mockRejectedValueOnce(new Error("database password=secret"));
+    expect(await savePlan(input)).toEqual({ ok: false, message: expect.stringContaining("Periksa kelompok") });
+    const unexpected = await savePlan(input);
+    expect(unexpected).toEqual({ ok: false, message: expect.stringContaining("coba lagi") });
+    expect(JSON.stringify(unexpected)).not.toContain("secret");
+  });
+});

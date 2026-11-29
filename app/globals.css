@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #172033;
+  --surface: #ffffff;
+  --accent: #2563eb;
+  --accent-light: #60a5fa;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+@media print {
+  @page { margin: 16mm; }
+
+  [data-print-hidden] { display: none !important; }
+
+  html, body, main, .rph-page, .rph-document {
+    background: white !important;
+    color: black !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .rph-document, .rph-document * {
+    color: black !important;
+    box-shadow: none !important;
+  }
+
+  .rph-document { border: 0 !important; font-size: 11pt; }
+  .rph-document h1, .rph-document h2 { break-after: avoid; }
+  .rph-document p, .rph-document li { orphans: 3; widows: 3; }
+  .rph-document header, .rph-document dl > div { break-inside: avoid; }
+}

@@ -9,12 +9,12 @@ test("principal signs in and reaches the school dashboard", async ({ page }) => 
   await page.getByRole("button", { name: "Masuk ke Dashboard" }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(
-    page.getByRole("heading", { name: "Dashboard TK Ceria" }),
+    page.getByRole("heading", { level: 1, name: /^Dashboard / }),
   ).toBeVisible();
 
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Dashboard TK Ceria" }),
+    page.getByRole("heading", { level: 1, name: /^Dashboard / }),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Keluar" }).click();
@@ -35,12 +35,12 @@ test("seeded teacher cannot see Finance navigation or content", async ({ page })
   await page.getByRole("button", { name: "Masuk ke Dashboard" }).click();
 
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.getByRole("heading", { name: "Dashboard TK Ceria" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /^Dashboard / })).toBeVisible();
   await expect(page.getByRole("link", { name: "Keuangan" })).toHaveCount(0);
   await expect(page.getByText("Keuangan", { exact: true })).toHaveCount(0);
 });
 
-test("principal sees Pengguna and the opened mobile menu fits a 390px viewport", async ({ page }) => {
+test("principal sees Pengaturan and the opened mobile menu fits a 390px viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/login");
   await page.getByLabel("Email").fill("principal@tk-ceria.test");
@@ -55,7 +55,7 @@ test("principal sees Pengguna and the opened mobile menu fits a 390px viewport",
     name: "Navigasi mobile",
   });
   await expect(
-    mobileNavigation.getByRole("link", { name: "Pengguna" }),
+    mobileNavigation.getByRole("link", { name: "Pengaturan" }),
   ).toBeVisible();
   await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(390);
 });

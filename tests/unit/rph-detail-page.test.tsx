@@ -1,14 +1,16 @@
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  getRphAccess: vi.fn(),
   getRphEditorData: vi.fn(),
 }));
 
-vi.mock("../../lib/rph", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../lib/rph")>()),
-  getRphAccess: mocks.getRphAccess,
+vi.mock("../../components/dashboard/school-page-shell", () => ({
+  SchoolPageShell: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("../../lib/rph/rph", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/rph/rph")>()),
   getRphEditorData: mocks.getRphEditorData,
 }));
 vi.mock("next/navigation", () => ({
@@ -22,7 +24,6 @@ import RphPlanPage from "../../app/(protected)/rph/[id]/page";
 describe("archived RPH detail page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getRphAccess.mockResolvedValue({});
     mocks.getRphEditorData.mockResolvedValue({
       canEditPlan: true,
       groups: [{ id: "group-1", name: "Kelompok B" }],
@@ -69,5 +70,32 @@ describe("archived RPH detail page", () => {
     expect(html).not.toMatch(
       /Editor RPH|Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Arsipkan RPH/,
     );
+    expect(html).not.toContain(">Edit<");
+  });
+
+  it("opens READY plans in preview mode first with an Edit button inside the preview", async () => {
+    const baseData = await mocks.getRphEditorData();
+    mocks.getRphEditorData.mockResolvedValue({
+      ...baseData,
+      canEditPlan: true,
+      plan: { ...baseData.plan, id: "plan-ready", status: "READY" },
+    });
+
+    const previewHtml = renderToStaticMarkup(
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-ready" }) }),
+    );
+    expect(previewHtml).toContain("Siap digunakan");
+    expect(previewHtml).toContain("Cetak / Simpan PDF");
+    expect(previewHtml).toContain(">Edit<");
+    expect(previewHtml).not.toContain("Editor RPH");
+
+    const editingHtml = renderToStaticMarkup(
+      await RphPlanPage({
+        params: Promise.resolve({ id: "plan-ready" }),
+        searchParams: Promise.resolve({ edit: "1" }),
+      }),
+    );
+    expect(editingHtml).toContain("Editor RPH");
+    expect(editingHtml).toContain("Tutup editor");
   });
 });

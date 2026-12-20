@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 
 test.use({ actionTimeout: 15_000, navigationTimeout: 30_000 });
 
@@ -11,7 +11,7 @@ async function signIn(page: Page, email: string, password: string) {
   await page.getByLabel("Kata sandi", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Masuk ke Dashboard" }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.getByRole("heading", { name: "Dashboard TK Ceria" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /^Dashboard / })).toBeVisible();
 }
 
 async function expectReadOnly(page: Page) {
@@ -41,12 +41,17 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
         name: viewport.width < 768 ? "Navigasi mobile" : "Navigasi utama",
       });
       await expect(navigation.getByRole("link", { name: "RPH", exact: true })).toHaveAttribute("href", "/rph");
-      await expect(navigation.getByRole("link", { name: /Data murid|Keuangan|Inventaris/ })).toHaveCount(0);
+      await expect(navigation.getByRole("link", { name: "Data murid", exact: true })).toHaveAttribute("href", "/students");
       if (viewport.width < 768) {
         await navigation.getByText("Menu", { exact: true }).click();
-        await expect(navigation.getByRole("link", { name: "Pengguna" })).toBeVisible();
+        await expect(navigation.getByRole("link", { name: "Keuangan", exact: true })).toBeVisible();
+        await expect(navigation.getByRole("link", { name: "Inventaris", exact: true })).toBeVisible();
+        await expect(navigation.getByRole("link", { name: "Pengaturan" })).toBeVisible();
         await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
         await navigation.getByText("Menu", { exact: true }).click();
+      } else {
+        await expect(navigation.getByRole("link", { name: "Keuangan", exact: true })).toHaveAttribute("href", "/finance");
+        await expect(navigation.getByRole("link", { name: "Inventaris", exact: true })).toHaveAttribute("href", "/inventory");
       }
       await navigation.getByRole("link", { name: "RPH", exact: true }).click();
       await expect(page).toHaveURL(/\/rph$/);
@@ -56,29 +61,48 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
         await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
       }
 
+      await page.getByRole("link", { name: "Atur di Pengaturan Sekolah" }).click();
+      await expect(page).toHaveURL(/\/school\/settings\?tab=profil$/);
+      const letterheadForm = page.getByRole("form", {
+        name: "Profil, logo, dan kop surat sekolah",
+      });
+      await letterheadForm.getByLabel("Alamat lengkap sekolah").fill(`Jl. Ceria E2E ${suffix}`);
+      await letterheadForm.getByLabel("Nomor telepon").fill("022-777888");
+      await letterheadForm
+        .getByLabel("Nama kepala sekolah (untuk tanda tangan PDF)")
+        .fill(`Ibu Kepsek ${suffix}`);
+      await letterheadForm.getByRole("button", { name: "Simpan profil & logo sekolah" }).click();
+      await expect(page.getByRole("status")).toContainText("berhasil disimpan");
+      await page.goto("/rph/settings");
+
+      await page.getByRole("button", { name: "Kelompok belajar baru" }).click();
       const groupForm = page.getByRole("form", { name: "Kelompok belajar baru" });
       await groupForm.getByLabel("Nama kelompok").fill(groupName);
       await groupForm.getByLabel("Rentang usia").fill("5–6 tahun");
       await groupForm.getByRole("button", { name: "Simpan kelompok" }).click();
-      await expect(groupForm.getByRole("status")).toContainText("berhasil");
+      await expect(page.getByRole("status")).toContainText("berhasil");
 
+      await page.getByRole("button", { name: "Tujuan pembelajaran baru" }).click();
       const objectiveForm = page.getByRole("form", { name: "Tujuan pembelajaran baru" });
       await objectiveForm.getByLabel("Elemen Fase Fondasi").selectOption("JATI_DIRI");
       await objectiveForm.getByLabel("Kode tujuan").fill(`OBJ-${suffix}`);
       await objectiveForm.getByLabel("Judul tujuan").fill(objectiveTitle);
       await objectiveForm.getByRole("button", { name: "Simpan tujuan" }).click();
-      await expect(objectiveForm.getByRole("status")).toContainText("berhasil");
+      await expect(page.getByRole("status")).toContainText("berhasil");
 
+      await page.getByRole("button", { name: "Template RPH baru" }).click();
       const templateForm = page.getByRole("form", { name: "Template RPH baru" });
       await templateForm.getByLabel("Nama template").fill(templateName);
       await templateForm.getByLabel("Tema", { exact: true }).fill("Kebun sekolah");
-      await templateForm.getByLabel("Kegiatan pembuka").fill("Bernyanyi bersama.");
-      await templateForm.getByLabel("Kegiatan inti").fill("Menanam bibit bersama.");
+      await templateForm.getByLabel("Jam Kegiatan pembuka 1").selectOption("07:30");
+      await templateForm.getByLabel("Uraian Kegiatan pembuka 1").fill("Bernyanyi bersama.");
+      await templateForm.getByLabel("Jam Kegiatan inti 1").selectOption("08:00");
+      await templateForm.getByLabel("Uraian Kegiatan inti 1").fill("Menanam bibit bersama.");
       await templateForm.getByLabel("Fokus asesmen").fill("Kerja sama saat menanam.");
       await templateForm.getByRole("checkbox", { name: "Observasi", exact: true }).check();
       await templateForm.getByRole("checkbox", { name: "Hasil karya", exact: true }).check();
       await templateForm.getByRole("button", { name: "Simpan template" }).click();
-      await expect(templateForm.getByRole("status")).toContainText("berhasil");
+      await expect(page.getByRole("status")).toContainText("berhasil");
 
       const groupCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: groupName, exact: true }) });
       await groupCard.getByRole("button", { name: "Ubah kelompok", exact: true }).click();
@@ -95,17 +119,20 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await objectiveEdit.getByLabel("Tujuan aktif").uncheck();
       await objectiveEdit.getByRole("button", { name: "Simpan tujuan" }).click();
       await expect(objectiveCard.getByText("Nonaktif", { exact: true })).toBeVisible();
-      await objectiveEdit.getByLabel("Tujuan aktif").check();
-      await objectiveEdit.getByRole("button", { name: "Simpan tujuan" }).click();
+      await objectiveCard.getByRole("button", { name: "Ubah tujuan", exact: true }).click();
+      const objectiveEditReopened = page.getByRole("form", { name: "Ubah tujuan pembelajaran" });
+      await objectiveEditReopened.getByLabel("Tujuan aktif").check();
+      await objectiveEditReopened.getByRole("button", { name: "Simpan tujuan" }).click();
       await expect(objectiveCard.getByText("Aktif", { exact: true })).toBeVisible();
 
       const templateCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: templateName, exact: true }) });
       await templateCard.getByRole("button", { name: "Ubah template", exact: true }).click();
       const templateEdit = page.getByRole("form", { name: "Ubah template RPH" });
-      await expect(templateEdit.getByLabel("Kegiatan inti")).toHaveValue("Menanam bibit bersama.");
-      await templateEdit.getByLabel("Kegiatan pembuka").fill("Bernyanyi lalu berdoa.");
+      await expect(templateEdit.getByLabel("Jam Kegiatan inti 1")).toHaveValue("08:00");
+      await expect(templateEdit.getByLabel("Uraian Kegiatan inti 1")).toHaveValue("Menanam bibit bersama.");
+      await templateEdit.getByLabel("Uraian Kegiatan pembuka 1").fill("Bernyanyi lalu berdoa.");
       await templateEdit.getByRole("button", { name: "Simpan template" }).click();
-      await expect(templateEdit.getByRole("status")).toContainText("berhasil");
+      await expect(page.getByRole("status")).toContainText("berhasil");
       expect(await db.learningGroup.count({ where: { schoolId: school.id, name: groupName } })).toBe(1);
       expect(await db.learningObjective.count({ where: { schoolId: school.id, title: objectiveTitle } })).toBe(1);
       expect(await db.rphTemplate.count({ where: { schoolId: school.id, name: templateName } })).toBe(1);
@@ -120,24 +147,46 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await teacherPage.getByRole("link", { name: "Buat RPH", exact: true }).click();
       const editor = teacherPage.getByRole("region", { name: "Editor RPH" });
       await expect(editor.getByRole("heading", { name: "RPH baru" })).toBeVisible();
-      for (const name of ["1. Identitas", "2. Tujuan", "3. Kegiatan", "4. Asesmen", "5. Tinjau"]) {
-        await expect(editor.getByRole("group", { name, exact: true })).toBeVisible();
-      }
+      await expect(editor.getByRole("group", { name: "1. Identitas", exact: true })).toBeVisible();
       await editor.getByRole("combobox", { name: /^Kelompok/ }).selectOption({ label: groupName });
       await editor.getByLabel("Tanggal", { exact: true }).fill("2026-09-22");
       await editor.getByLabel("Sesi", { exact: true }).fill(session);
-      await editor.getByRole("checkbox", { name: new RegExp(objectiveTitle) }).check();
       await editor.getByLabel("Template kegiatan").selectOption({ label: templateName });
       await expect(editor.getByLabel("Sesi", { exact: true })).toHaveValue(session);
+      await editor.getByLabel("Tema", { exact: true }).fill(theme);
+
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await expect(editor.getByRole("group", { name: "2. Tujuan", exact: true })).toBeVisible();
+      const teacherObjectiveTitle = `Tujuan Guru E2E ${suffix}`;
+      await editor.getByRole("button", { name: "Tambah tujuan", exact: true }).click();
+      const objectiveDialog = teacherPage.getByRole("dialog", { name: "Tambah tujuan pembelajaran" });
+      await expect(objectiveDialog).toBeVisible();
+      await objectiveDialog.getByLabel("Judul / kalimat tujuan").fill(teacherObjectiveTitle);
+      await objectiveDialog.getByRole("button", { name: "Simpan & pilih tujuan" }).click();
+      await expect(objectiveDialog).toHaveCount(0);
+      await expect(editor.getByRole("checkbox", { name: new RegExp(teacherObjectiveTitle) })).toBeChecked();
+      await editor.getByRole("checkbox", { name: new RegExp(objectiveTitle) }).check();
       await expect(editor.getByRole("checkbox", { name: new RegExp(objectiveTitle) })).toBeChecked();
-      await expect(editor.getByLabel("Kegiatan pembuka")).toHaveValue("Bernyanyi lalu berdoa.");
+
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await expect(editor.getByRole("group", { name: "3. Kegiatan", exact: true })).toBeVisible();
+      await expect(editor.getByLabel("Jam Kegiatan pembuka 1")).toHaveValue("07:30");
+      await expect(editor.getByLabel("Uraian Kegiatan pembuka 1")).toHaveValue("Bernyanyi lalu berdoa.");
+      await editor.getByLabel("Uraian Kegiatan inti 1").fill("Anak bergiliran menanam dan menyiram bibit.");
+      await editor.getByRole("group", { name: "Kegiatan inti", exact: true }).getByRole("button", { name: "Tambah baris" }).click();
+      await editor.getByLabel("Jam Kegiatan inti 2").selectOption("08:45");
+      await editor.getByLabel("Uraian Kegiatan inti 2").fill("Membereskan peralatan berkebun.");
+
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await expect(editor.getByRole("group", { name: "4. Asesmen", exact: true })).toBeVisible();
       await expect(editor.getByRole("checkbox", { name: "Observasi", exact: true })).toBeChecked();
       await expect(editor.getByRole("checkbox", { name: "Hasil karya", exact: true })).toBeChecked();
       await editor.getByRole("checkbox", { name: "Hasil karya", exact: true }).uncheck();
-      await editor.getByLabel("Tema", { exact: true }).fill(theme);
-      await editor.getByLabel("Kegiatan inti").fill("Anak bergiliran menanam dan menyiram bibit.");
       await editor.getByLabel("Fokus asesmen").fill("Mengamati anak berbagi alat dan menunggu giliran.");
       await editor.getByRole("checkbox", { name: "Observasi", exact: true }).check();
+
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await expect(editor.getByRole("group", { name: "5. Tinjau & simpan", exact: true })).toBeVisible();
       await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
       await editor.getByRole("button", { name: "Simpan draf", exact: true }).click();
       await expect(teacherPage).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
@@ -145,17 +194,45 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       const detail = teacherPage.getByRole("article");
       await expect(detail.getByText("Draf", { exact: true })).toBeVisible();
       await teacherPage.reload();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
       await expect(editor.getByRole("checkbox", { name: "Hasil karya", exact: true })).not.toBeChecked();
       await expect(editor.getByRole("checkbox", { name: "Observasi", exact: true })).toBeChecked();
 
       await templateCard.getByRole("button", { name: "Arsipkan template", exact: true }).click();
       await expect(templateCard).toHaveCount(0);
       await teacherPage.reload();
-      await expect(editor.getByLabel("Kegiatan pembuka")).toHaveValue("Bernyanyi lalu berdoa.");
       await expect(editor.getByLabel("Template kegiatan").getByRole("option", { name: templateName, exact: true })).toHaveCount(0);
       await expect(editor.getByLabel("Template kegiatan").getByRole("option", { name: "Template asal (diarsipkan)", exact: true })).toHaveJSProperty("disabled", true);
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await expect(editor.getByLabel("Uraian Kegiatan pembuka 1")).toHaveValue("Bernyanyi lalu berdoa.");
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
       await editor.getByRole("button", { name: "Tandai siap digunakan" }).click();
       await expect(detail.getByText("Siap digunakan", { exact: true })).toBeVisible();
+      await expect(detail.getByText("07:30", { exact: true })).toBeVisible();
+      await expect(detail.getByText("08:45", { exact: true })).toBeVisible();
+      await expect(detail.getByText("Membereskan peralatan berkebun.", { exact: true })).toBeVisible();
+
+      // Verify RPH list shows "Lihat" for READY plans, opens preview first, and offers "Edit" inside preview
+      await teacherPage.goto("/rph");
+      const readyCard = teacherPage.getByRole("article").filter({ has: teacherPage.getByRole("heading", { name: theme, exact: true }) });
+      await expect(readyCard.getByRole("link", { name: "Lihat", exact: true })).toBeVisible();
+      await readyCard.getByRole("link", { name: "Lihat", exact: true }).click();
+      await expect(teacherPage).toHaveURL(detailUrl);
+      await expect(editor).toHaveCount(0);
+      await detail.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(editor).toBeVisible();
+      await editor.getByLabel("Subtema").fill("Bibit sehat siap tanam");
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Lanjut" }).click();
+      await editor.getByRole("button", { name: "Simpan perubahan", exact: true }).click();
+      await expect(detail.getByText("Bibit sehat siap tanam", { exact: true })).toBeVisible();
+
       await editor.getByRole("button", { name: "Tandai selesai", exact: true }).click();
       await expect(detail.getByText("Selesai", { exact: true })).toBeVisible();
       await editor.getByLabel("Yang berjalan baik").fill("Anak berbagi alat dengan mandiri.");
@@ -173,12 +250,14 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(editor).toBeHidden();
       await expect(detail.getByRole("button", { name: "Cetak / Simpan PDF" })).toBeHidden();
       await expect(detail.getByRole("heading", { name: "Rencana Pembelajaran", exact: true })).toBeVisible();
+      await expect(detail.getByText(`Jl. Ceria E2E ${suffix}`)).toBeVisible();
+      await expect(detail.getByText(`Ibu Kepsek ${suffix}`)).toBeVisible();
       await teacherPage.emulateMedia({ media: "screen" });
 
       await page.goto("/rph");
       await expectReadOnly(page);
       const planCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: theme, exact: true }) });
-      await planCard.getByRole("link", { name: "Lihat RPH" }).click();
+      await planCard.getByRole("link", { name: "Lihat", exact: true }).click();
       await expect(page).toHaveURL(detailUrl);
       await expect(page.getByRole("article").getByText("Amati pertumbuhan besok.", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Cetak / Simpan PDF" })).toBeEnabled();
@@ -186,13 +265,25 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
     } finally {
       const plans = await db.rphPlan.findMany({ where: { schoolId: school.id, session }, select: { id: true } });
       const groups = await db.learningGroup.findMany({ where: { schoolId: school.id, name: groupName }, select: { id: true } });
-      const objectives = await db.learningObjective.findMany({ where: { schoolId: school.id, title: objectiveTitle }, select: { id: true } });
+      const objectives = await db.learningObjective.findMany({ where: { schoolId: school.id, title: { in: [objectiveTitle, `Tujuan Guru E2E ${suffix}`] } }, select: { id: true } });
       const templates = await db.rphTemplate.findMany({ where: { schoolId: school.id, name: templateName }, select: { id: true } });
       await db.auditLog.deleteMany({ where: { schoolId: school.id, entityId: { in: [...plans, ...groups, ...objectives, ...templates].map(({ id }) => id) } } });
       await db.rphPlan.deleteMany({ where: { id: { in: plans.map(({ id }) => id) } } });
       await db.rphTemplate.deleteMany({ where: { id: { in: templates.map(({ id }) => id) } } });
       await db.learningObjective.deleteMany({ where: { id: { in: objectives.map(({ id }) => id) } } });
       await db.learningGroup.deleteMany({ where: { id: { in: groups.map(({ id }) => id) } } });
+      await db.school.update({
+        where: { id: school.id },
+        data: {
+          address: school.address,
+          phone: school.phone,
+          principalName: school.principalName,
+          letterheadSubtitle: school.letterheadSubtitle,
+          email: school.email,
+          npsn: school.npsn,
+          logoFileId: school.logoFileId,
+        },
+      });
       await teacherContext.close();
     }
   });
@@ -229,7 +320,7 @@ for (const level of ["VIEW", "NONE"] as const) {
         await expect(page.getByRole("link", { name: "RPH", exact: true })).toHaveCount(0);
         await page.goto("/rph");
         await expect(page).toHaveURL(/\/dashboard$/);
-        await expect(page.getByRole("heading", { name: "Dashboard TK Ceria" })).toBeVisible();
+        await expect(page.getByRole("heading", { level: 1, name: /^Dashboard / })).toBeVisible();
       }
     } finally {
       await db.auditLog.deleteMany({ where: { actorUserId: userId } });

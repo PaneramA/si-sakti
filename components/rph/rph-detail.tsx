@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  resolveActivityItems,
+  type RphActivityItem,
+} from "../../lib/rph/activities";
+import type { SchoolLetterheadDTO } from "../../lib/rph/rph";
+import { SchoolLetterheadPreview } from "./letterhead-form";
 import type { EditorPlan } from "./rph-editor";
 import { formatRphDate, statusLabels } from "./rph-list";
 
@@ -9,23 +15,249 @@ export type DetailPlan = EditorPlan & {
   objectives: Array<{ id: string; code: string; title: string }>;
 };
 
-export function RphDetail({ plan }: { plan: DetailPlan }) {
-  const reflection = Boolean(plan.reflectionSuccess || plan.reflectionResponse || plan.reflectionFollowUp);
-  return <article className="rph-document space-y-6 rounded-[6px] border border-slate-200 bg-white p-5 sm:p-8">
-    <header className="border-b border-slate-200 pb-5">
-      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-semibold text-blue-700">{plan.planLabel === "MODUL_AJAR" ? "Modul Ajar" : plan.planLabel}</p><h1 className="mt-1 text-2xl font-bold text-slate-900">Rencana Pembelajaran</h1><p className="mt-2 text-sm font-semibold">{statusLabels[plan.status]}</p></div><button className="min-h-11 rounded-[5px] border border-blue-200 px-4 py-2 text-sm font-semibold text-blue-700" data-print-hidden onClick={() => window.print()} type="button">Cetak / Simpan PDF</button></div>
-      <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2"><Identity label="Kelompok" value={plan.groupName} /><Identity label="Tanggal" value={formatRphDate(plan.date)} /><Identity label="Sesi" value={plan.session ?? "Pagi"} /><Identity label="Durasi" value={`${plan.durationMinutes} menit`} /><Identity label="Tema" value={plan.theme} /><Identity label="Subtema" value={plan.subtheme} /><Identity label="Guru" value={plan.creatorName} /></dl>
-    </header>
-    <section><h2 className="text-lg font-semibold">Tujuan pembelajaran</h2>{plan.objectives.length > 0 ? <ul className="mt-2 list-inside list-disc space-y-2 text-sm text-slate-700">{plan.objectives.map((objective) => <li className="break-words" key={objective.id}><span className="font-semibold">{objective.code}</span> · {objective.title}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">Belum ada tujuan dipilih.</p>}</section>
-    <DetailSection title="Kegiatan pembuka" text={plan.opening} /><DetailSection title="Kegiatan inti" text={plan.mainActivities} /><DetailSection title="Kegiatan penutup" text={plan.closing} /><DetailSection title="Media dan bahan" text={plan.materials} /><DetailSection title="Fokus asesmen" text={plan.assessmentFocus} /><DetailSection title="Teknik asesmen" text={plan.assessmentTechniques} />
-    {reflection && <section className="space-y-4 border-t border-slate-200 pt-5"><h2 className="text-lg font-semibold">Refleksi pembelajaran</h2><DetailSection title="Yang berjalan baik" text={plan.reflectionSuccess ?? ""} /><DetailSection title="Respons anak" text={plan.reflectionResponse ?? ""} /><DetailSection title="Tindak lanjut" text={plan.reflectionFollowUp ?? ""} /></section>}
-  </article>;
+const documentTitles: Record<DetailPlan["planLabel"], string> = {
+  RPH: "Rencana Pelaksanaan Pembelajaran Harian (RPH)",
+  RPPH: "Rencana Pelaksanaan Pembelajaran Harian (RPPH)",
+  MODUL_AJAR: "Modul Ajar Pembelajaran",
+};
+
+export function RphDetail({
+  plan,
+  letterhead,
+  canEdit = false,
+  editing = false,
+  onToggleEdit,
+}: {
+  plan: DetailPlan;
+  letterhead?: SchoolLetterheadDTO | null;
+  canEdit?: boolean;
+  editing?: boolean;
+  onToggleEdit?: () => void;
+}) {
+  const reflection = Boolean(
+    plan.reflectionSuccess || plan.reflectionResponse || plan.reflectionFollowUp,
+  );
+
+  return (
+    <article
+      className="rph-document space-y-6 rounded-3xl border border-stone-200/85 bg-white p-5 shadow-xs sm:p-8"
+      id="rph-preview-document"
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-4"
+        data-print-hidden
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F5C58] ring-1 ring-teal-200/80">
+            {statusLabels[plan.status]}
+          </span>
+          <span className="text-xs font-medium text-stone-500">
+            Pratinjau dokumen siap cetak (A4)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit && onToggleEdit && (
+            <button
+              className="min-h-11 cursor-pointer rounded-xl border border-[#0F5C58] bg-white px-4 py-2.5 text-sm font-semibold text-[#0F5C58] transition hover:bg-teal-50"
+              data-print-hidden
+              onClick={onToggleEdit}
+              type="button"
+            >
+              {editing ? "Tutup editor" : "Edit"}
+            </button>
+          )}
+          <button
+            className="min-h-11 cursor-pointer rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-105"
+            data-print-hidden
+            onClick={() => window.print()}
+            type="button"
+          >
+            Cetak / Simpan PDF
+          </button>
+        </div>
+      </div>
+
+      {letterhead && <SchoolLetterheadPreview letterhead={letterhead} />}
+
+      <header className="space-y-4">
+        <div className="text-center">
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#0F5C58]">
+            {plan.planLabel === "MODUL_AJAR" ? "Modul Ajar" : plan.planLabel}
+          </p>
+          <h1 className="mt-1 text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+            Rencana Pembelajaran
+          </h1>
+          <p className="mt-0.5 text-xs font-semibold uppercase tracking-wide text-stone-600">
+            {documentTitles[plan.planLabel]}
+          </p>
+        </div>
+
+        <dl className="grid divide-y divide-stone-200 overflow-hidden rounded-2xl border border-stone-300 text-sm sm:grid-cols-2 sm:divide-y-0">
+          <Identity bordered label="Kelompok" value={plan.groupName} />
+          <Identity bordered label="Hari / Tanggal" value={formatRphDate(plan.date)} />
+          <Identity bordered label="Sesi" value={plan.session ?? "Pagi"} />
+          <Identity bordered label="Alokasi Waktu" value={`${plan.durationMinutes} menit`} />
+          <Identity bordered label="Tema / Topik" value={plan.theme} />
+          <Identity bordered label="Subtema" value={plan.subtheme} />
+          <Identity bordered={false} label="Guru Kelas" spanTwo value={plan.creatorName} />
+        </dl>
+      </header>
+
+      <section className="space-y-2 rounded-2xl border border-stone-200/90 bg-[#FAF8F5]/40 p-4">
+        <h2 className="text-sm font-extrabold uppercase tracking-wide text-slate-900">
+          A. Tujuan pembelajaran
+        </h2>
+        {plan.objectives.length > 0 ? (
+          <ul className="list-inside list-disc space-y-1.5 text-sm leading-relaxed text-slate-800">
+            {plan.objectives.map((objective) => (
+              <li className="break-words" key={objective.id}>
+                <span className="font-mono text-xs font-bold text-[#0F5C58]">{objective.code}</span>{" "}
+                · {objective.title}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-stone-500">Belum ada tujuan dipilih.</p>
+        )}
+      </section>
+
+      <DetailSection title="B. Media dan bahan" text={plan.materials} />
+
+      <section className="space-y-4">
+        <h2 className="border-b border-stone-200 pb-1.5 text-sm font-extrabold uppercase tracking-wide text-slate-900">
+          C. Langkah-langkah kegiatan pembelajaran
+        </h2>
+        <div className="space-y-3">
+          <ActivityDetailSection
+            fallbackText={plan.opening}
+            items={plan.openingItems}
+            title="1. Kegiatan pembuka"
+          />
+          <ActivityDetailSection
+            fallbackText={plan.mainActivities}
+            items={plan.mainActivityItems}
+            title="2. Kegiatan inti"
+          />
+          <ActivityDetailSection
+            fallbackText={plan.closing}
+            items={plan.closingItems}
+            title="3. Kegiatan penutup"
+          />
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="border-b border-stone-200 pb-1.5 text-sm font-extrabold uppercase tracking-wide text-slate-900">
+          D. Rencana asesmen
+        </h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <DetailSection title="Fokus asesmen" text={plan.assessmentFocus} />
+          <DetailSection title="Teknik asesmen" text={plan.assessmentTechniques} />
+        </div>
+      </section>
+
+      {reflection && (
+        <section className="space-y-3 border-t border-stone-300 pt-4">
+          <h2 className="text-sm font-extrabold uppercase tracking-wide text-slate-900">
+            E. Refleksi pembelajaran
+          </h2>
+          <div className="space-y-3">
+            <DetailSection title="Yang berjalan baik" text={plan.reflectionSuccess ?? ""} />
+            <DetailSection title="Respons anak" text={plan.reflectionResponse ?? ""} />
+            <DetailSection title="Tindak lanjut" text={plan.reflectionFollowUp ?? ""} />
+          </div>
+        </section>
+      )}
+
+      <footer className="rph-signature grid grid-cols-2 gap-6 border-t border-stone-200 pt-6 text-center text-sm text-slate-800">
+        <div className="space-y-14">
+          <div>
+            <p className="text-xs text-stone-600">Mengetahui,</p>
+            <p className="font-semibold text-slate-900">
+              Kepala {letterhead?.schoolName || "Sekolah"}
+            </p>
+          </div>
+          <p className="font-semibold underline underline-offset-4">
+            {letterhead?.principalName || "__________________________"}
+          </p>
+        </div>
+        <div className="space-y-14">
+          <div>
+            <p className="text-xs text-stone-600">{formatRphDate(plan.date)}</p>
+            <p className="font-semibold text-slate-900">Guru Kelas</p>
+          </div>
+          <p className="font-semibold underline underline-offset-4">
+            ({plan.creatorName})
+          </p>
+        </div>
+      </footer>
+    </article>
+  );
 }
 
-function Identity({ label, value }: { label: string; value: string }) {
-  return <div className="min-w-0"><dt className="text-slate-500">{label}</dt><dd className="mt-1 break-words font-medium text-slate-900">{value || "Belum diisi"}</dd></div>;
+function Identity({
+  label,
+  value,
+  bordered,
+  spanTwo = false,
+}: {
+  label: string;
+  value: string;
+  bordered: boolean;
+  spanTwo?: boolean;
+}) {
+  return (
+    <div
+      className={`min-w-0 px-3.5 py-2.5 ${bordered ? "sm:border-b sm:border-stone-200 sm:odd:border-r" : ""} ${spanTwo ? "sm:col-span-2" : ""}`}
+    >
+      <dt className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">{label}</dt>
+      <dd className="mt-0.5 break-words font-semibold text-slate-900">{value || "Belum diisi"}</dd>
+    </div>
+  );
 }
 
 function DetailSection({ title, text }: { title: string; text: string }) {
-  return <section><h2 className="text-base font-semibold">{title}</h2><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{text || "Belum diisi"}</p></section>;
+  return (
+    <section className="rounded-xl border border-stone-200/85 bg-white p-3.5">
+      <h3 className="text-xs font-bold uppercase tracking-wide text-stone-600">{title}</h3>
+      <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-slate-800">
+        {text || "Belum diisi"}
+      </p>
+    </section>
+  );
+}
+
+function ActivityDetailSection({
+  title,
+  items,
+  fallbackText,
+}: {
+  title: string;
+  items?: RphActivityItem[];
+  fallbackText: string;
+}) {
+  const resolved = resolveActivityItems(items, fallbackText);
+
+  return (
+    <section className="rounded-xl border border-stone-200/85 bg-white p-3.5">
+      <h3 className="text-xs font-bold uppercase tracking-wide text-stone-600">{title}</h3>
+      {resolved.length === 0 ? (
+        <p className="mt-1.5 text-sm leading-6 text-slate-800">Belum diisi</p>
+      ) : (
+        <ul className="mt-2 divide-y divide-stone-100 text-sm leading-6 text-slate-800">
+          {resolved.map((item, index) => (
+            <li
+              className="flex items-baseline gap-3 py-1.5 first:pt-0 last:pb-0"
+              key={`${title}-${index}`}
+            >
+              <span className="w-14 shrink-0 font-mono text-xs font-bold text-[#0F5C58]">
+                {item.time || "—"}
+              </span>
+              <span className="min-w-0 flex-1 break-words">{item.activity}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }

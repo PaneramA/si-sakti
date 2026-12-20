@@ -9,30 +9,25 @@ import {
   type SaveLearningGroupInput,
   type SaveLearningObjectiveInput,
   type SaveRphTemplateInput,
-} from "../../app/(protected)/rph/actions";
-import { assessmentTechniques, parseAssessmentTechniques } from "../../lib/rph-techniques";
+} from "../../app/(protected)/rph/settings-actions";
+import {
+  activityListSchema,
+  formatActivityItemsToText,
+  resolveActivityItems,
+  type RphActivityItem,
+} from "../../lib/rph/activities";
+import { assessmentTechniques, parseAssessmentTechniques } from "../../lib/rph/techniques";
+import { FormFeedback, type FeedbackState as Feedback } from "../ui/form-feedback";
+import { fieldClass, primaryButtonClass as buttonClass } from "../ui/styles";
+import { RphActivityRows } from "./rph-activity-rows";
 
-const fieldClass =
-  "mt-1 block min-h-11 w-full rounded-[5px] border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-500 focus:outline-2 focus:outline-blue-100";
-const buttonClass =
-  "min-h-11 rounded-[5px] bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-2 font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-60";
-
-type Feedback = { message: string; failed: boolean };
-
-function FormFeedback({ feedback }: { feedback: Feedback }) {
-  if (!feedback.message) return null;
-
-  return (
-    <p
-      className={`text-sm ${feedback.failed ? "text-red-700" : "text-emerald-700"}`}
-      role={feedback.failed ? "alert" : "status"}
-    >
-      {feedback.message}
-    </p>
-  );
-}
-
-export function LearningGroupForm({ record }: { record?: SaveLearningGroupInput }) {
+export function LearningGroupForm({
+  record,
+  onDone,
+}: {
+  record?: SaveLearningGroupInput;
+  onDone?: (message: string) => void;
+}) {
   const id = useId();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<Feedback>({ message: "", failed: false });
@@ -51,7 +46,9 @@ export function LearningGroupForm({ record }: { record?: SaveLearningGroupInput 
           ageBand: String(data.get("ageBand") ?? ""),
         });
         if (!record) form.reset();
-        setFeedback({ message: "Kelompok belajar berhasil disimpan.", failed: false });
+        const message = "Kelompok belajar berhasil disimpan.";
+        setFeedback({ message, failed: false });
+        onDone?.(message);
       } catch {
         setFeedback({
           message: "Kelompok belajar gagal disimpan. Periksa data lalu coba lagi.",
@@ -96,7 +93,13 @@ export function LearningGroupForm({ record }: { record?: SaveLearningGroupInput 
   );
 }
 
-export function LearningObjectiveForm({ record }: { record?: SaveLearningObjectiveInput }) {
+export function LearningObjectiveForm({
+  record,
+  onDone,
+}: {
+  record?: SaveLearningObjectiveInput;
+  onDone?: (message: string) => void;
+}) {
   const id = useId();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<Feedback>({ message: "", failed: false });
@@ -121,7 +124,9 @@ export function LearningObjectiveForm({ record }: { record?: SaveLearningObjecti
           active: data.get("active") === "on",
         });
         if (!record) form.reset();
-        setFeedback({ message: "Tujuan pembelajaran berhasil disimpan.", failed: false });
+        const message = "Tujuan pembelajaran berhasil disimpan.";
+        setFeedback({ message, failed: false });
+        onDone?.(message);
       } catch {
         setFeedback({
           message: "Tujuan pembelajaran gagal disimpan. Periksa data lalu coba lagi.",
@@ -180,16 +185,47 @@ export function LearningObjectiveForm({ record }: { record?: SaveLearningObjecti
   );
 }
 
-export function RphTemplateForm({ record }: { record?: SaveRphTemplateInput }) {
+export function RphTemplateForm({
+  record,
+  onDone,
+}: {
+  record?: SaveRphTemplateInput;
+  onDone?: (message: string) => void;
+}) {
   const id = useId();
   const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<Feedback>({ message: "", failed: false });
+  const [openingItems, setOpeningItems] = useState<RphActivityItem[]>(() =>
+    resolveActivityItems(record?.openingItems, record?.opening),
+  );
+  const [mainActivityItems, setMainActivityItems] = useState<RphActivityItem[]>(() =>
+    resolveActivityItems(record?.mainActivityItems, record?.mainActivities),
+  );
+  const [closingItems, setClosingItems] = useState<RphActivityItem[]>(() =>
+    resolveActivityItems(record?.closingItems, record?.closing),
+  );
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     setFeedback({ message: "", failed: false });
+
+    const parsedOpening = activityListSchema.safeParse(openingItems);
+    const parsedMain = activityListSchema.safeParse(mainActivityItems);
+    const parsedClosing = activityListSchema.safeParse(closingItems);
+    const firstIssue =
+      (!parsedOpening.success && parsedOpening.error.issues[0]?.message) ||
+      (!parsedMain.success && parsedMain.error.issues[0]?.message) ||
+      (!parsedClosing.success && parsedClosing.error.issues[0]?.message);
+    if (firstIssue) {
+      setFeedback({ message: firstIssue, failed: true });
+      return;
+    }
+
+    const cleanOpening = parsedOpening.success ? parsedOpening.data : [];
+    const cleanMain = parsedMain.success ? parsedMain.data : [];
+    const cleanClosing = parsedClosing.success ? parsedClosing.data : [];
 
     startTransition(async () => {
       try {
@@ -199,15 +235,25 @@ export function RphTemplateForm({ record }: { record?: SaveRphTemplateInput }) {
           planLabel: String(data.get("planLabel") ?? "") as "RPH" | "RPPH" | "MODUL_AJAR",
           theme: String(data.get("theme") ?? ""),
           subtheme: String(data.get("subtheme") ?? ""),
-          opening: String(data.get("opening") ?? ""),
-          mainActivities: String(data.get("mainActivities") ?? ""),
-          closing: String(data.get("closing") ?? ""),
+          opening: formatActivityItemsToText(cleanOpening),
+          openingItems: cleanOpening,
+          mainActivities: formatActivityItemsToText(cleanMain),
+          mainActivityItems: cleanMain,
+          closing: formatActivityItemsToText(cleanClosing),
+          closingItems: cleanClosing,
           materials: String(data.get("materials") ?? ""),
           assessmentFocus: String(data.get("assessmentFocus") ?? ""),
           assessmentTechniques: data.getAll("assessmentTechniques").join(", "),
         });
-        if (!record) form.reset();
-        setFeedback({ message: "Template RPH berhasil disimpan.", failed: false });
+        if (!record) {
+          form.reset();
+          setOpeningItems([]);
+          setMainActivityItems([]);
+          setClosingItems([]);
+        }
+        const message = "Template RPH berhasil disimpan.";
+        setFeedback({ message, failed: false });
+        onDone?.(message);
       } catch {
         setFeedback({
           message: "Template RPH gagal disimpan. Periksa data lalu coba lagi.",
@@ -242,9 +288,33 @@ export function RphTemplateForm({ record }: { record?: SaveRphTemplateInput }) {
             <input className={fieldClass} defaultValue={record?.subtheme} id={`${id}-subtheme`} maxLength={160} name="subtheme" />
           </label>
         </div>
-        <TemplateTextarea defaultValue={record?.opening} id={`${id}-opening`} label="Kegiatan pembuka" name="opening" />
-        <TemplateTextarea defaultValue={record?.mainActivities} id={`${id}-main`} label="Kegiatan inti" name="mainActivities" />
-        <TemplateTextarea defaultValue={record?.closing} id={`${id}-closing`} label="Kegiatan penutup" name="closing" />
+        <RphActivityRows
+          disabled={pending}
+          items={openingItems}
+          label="Kegiatan pembuka"
+          namePrefix="opening"
+          onChange={setOpeningItems}
+          subtitle="Penyambutan, doa pembuka, atau apersepsi."
+          tone="amber"
+        />
+        <RphActivityRows
+          disabled={pending}
+          items={mainActivityItems}
+          label="Kegiatan inti"
+          namePrefix="mainActivities"
+          onChange={setMainActivityItems}
+          subtitle="Rangkaian aktivitas belajar utama."
+          tone="teal"
+        />
+        <RphActivityRows
+          disabled={pending}
+          items={closingItems}
+          label="Kegiatan penutup"
+          namePrefix="closing"
+          onChange={setClosingItems}
+          subtitle="Refleksi, doa penutup, dan pesan pulang."
+          tone="slate"
+        />
         <TemplateTextarea defaultValue={record?.materials} id={`${id}-materials`} label="Media dan bahan" name="materials" />
         <TemplateTextarea defaultValue={record?.assessmentFocus} id={`${id}-focus`} label="Fokus asesmen" name="assessmentFocus" />
         <fieldset className="space-y-2"><legend className="text-sm font-medium">Teknik asesmen</legend>

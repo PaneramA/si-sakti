@@ -1,36 +1,40 @@
 "use server";
 
 import { Prisma, type RphPlanStatus } from "@prisma/client";
-import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { recordAudit } from "../../../lib/audit";
-import { db } from "../../../lib/db";
-import { normalizeAssessmentTechniques, parseAssessmentTechniques } from "../../../lib/rph-techniques";
+import { recordAudit } from "../../../lib/core/audit";
+import { db } from "../../../lib/core/db";
 import {
-  RphAuthorizationError,
+  idSchema,
+  longTextSchema,
+  objectiveElementSchema,
+  optionalIdSchema,
+  optionalRecordIdSchema,
+  planLabelSchema,
+  refreshRph,
+  requirePlanManager,
+  shortTextSchema,
+  techniquesSchema,
+} from "../../../lib/rph/action-shared";
+import {
+  activityListSchema,
+  normalizeActivitySections,
+  resolveActivityItems,
+  withResolvedActivityItems,
+  type RphActivityItem,
+} from "../../../lib/rph/activities";
+import {
   RphPlanArchivedError,
   RphPlanConflictError,
   RphPlanStatusTransitionError,
   RphPlanValidationError,
   RphRecordNotFoundError,
-  requireRphContext,
-} from "../../../lib/rph";
+} from "../../../lib/rph/rph";
+import { normalizeAssessmentTechniques } from "../../../lib/rph/techniques";
 
-const idSchema = z.string().trim().min(1).max(128);
-const shortTextSchema = z.string().trim().max(160);
-const longTextSchema = z.string().trim().max(12_000);
-const techniquesSchema = z.string().trim().max(1_000)
-  .refine((value) => parseAssessmentTechniques(value).unknown.length === 0, "Pilih teknik asesmen yang tersedia.")
-  .transform(normalizeAssessmentTechniques);
 const sessionSchema = z.string().trim().min(1).max(40).default("Pagi");
-const planLabelSchema = z.enum(["RPH", "RPPH", "MODUL_AJAR"]);
 const editableStatusSchema = z.enum(["DRAFT", "READY", "DONE"]);
-const objectiveElementSchema = z.enum([
-  "NILAI_AGAMA_DAN_BUDI_PEKERTI",
-  "JATI_DIRI",
-  "DASAR_LITERASI_MATEMATIKA_SAINS_TEKNOLOGI_REKAYASA_DAN_SENI",
-]);
 
 const dateSchema = z
   .string()
@@ -40,16 +44,6 @@ const dateSchema = z
     return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
   }, "Tanggal tidak valid.")
   .transform((value) => new Date(`${value}T00:00:00.000Z`));
-
-const optionalIdSchema = z
-  .union([idSchema, z.literal(""), z.null()])
-  .optional()
-  .transform((value) => value || null);
-
-const optionalRecordIdSchema = z
-  .union([idSchema, z.literal("")])
-  .optional()
-  .transform((value) => value || undefined);
 
 const nullableLongTextSchema = z
   .union([longTextSchema, z.null()])
@@ -66,9 +60,12 @@ const planSchema = z.object({
   theme: shortTextSchema,
   subtheme: shortTextSchema,
   durationMinutes: z.number().int().min(1).max(1_440),
-  opening: longTextSchema,
-  mainActivities: longTextSchema,
-  closing: longTextSchema,
+  opening: longTextSchema.default(""),
+  openingItems: activityListSchema.optional(),
+  mainActivities: longTextSchema.default(""),
+  mainActivityItems: activityListSchema.optional(),
+  closing: longTextSchema.default(""),
+  closingItems: activityListSchema.optional(),
   materials: longTextSchema,
   assessmentFocus: longTextSchema,
   assessmentTechniques: techniquesSchema,
@@ -80,7 +77,10 @@ const planSchema = z.object({
     .array(idSchema)
     .max(100)
     .default([])
-    .refine((ids) => new Set(ids).size === ids.length, "Tujuan pembelajaran tidak boleh ganda."),
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "Tujuan pembelajaran tidak boleh ganda.",
+    ),
 });
 
 const duplicateSchema = z.object({
@@ -96,68 +96,22 @@ const statusSchema = z.object({
 
 const archiveSchema = z.object({ planId: idSchema });
 
-const groupSchema = z.object({
-  id: optionalRecordIdSchema,
-  name: z.string().trim().min(1).max(120),
-  ageBand: z.string().trim().min(1).max(80),
-});
-
-const objectiveSchema = z.object({
-  id: optionalRecordIdSchema,
+const teacherObjectiveSchema = z.object({
   element: objectiveElementSchema,
-  code: z.string().trim().min(1).max(80),
-  title: z.string().trim().min(1).max(240),
-  description: longTextSchema,
-  active: z.boolean(),
+  code: z.string().trim().min(1, "Kode tujuan wajib diisi.").max(80),
+  title: z.string().trim().min(3, "Judul tujuan minimal 3 karakter.").max(240),
+  description: longTextSchema.default(""),
 });
 
-const templateSchema = z.object({
-  id: optionalRecordIdSchema,
-  name: z.string().trim().min(1).max(160),
-  planLabel: planLabelSchema,
-  theme: shortTextSchema,
-  subtheme: shortTextSchema,
-  opening: longTextSchema,
-  mainActivities: longTextSchema,
-  closing: longTextSchema,
-  materials: longTextSchema,
-  assessmentFocus: longTextSchema,
-  assessmentTechniques: techniquesSchema,
-});
-
-export type SaveRphPlanInput = z.input<typeof planSchema>;
-export type SaveLearningGroupInput = z.input<typeof groupSchema>;
-export type SaveLearningObjectiveInput = z.input<typeof objectiveSchema>;
-export type SaveRphTemplateInput = z.input<typeof templateSchema>;
-
-async function requirePlanManager(client: Prisma.TransactionClient = db) {
-  const context = await requireRphContext(client);
-  if (!context.canManagePlan) {
-    throw new RphAuthorizationError(
-      "RPH_MANAGE_REQUIRED",
-      "Izin kelola RPH diperlukan untuk mengubah rencana pembelajaran.",
-    );
-  }
-  return context;
-}
-
-async function requireSettingsManager(client: Prisma.TransactionClient = db) {
-  const context = await requireRphContext(client);
-  if (!context.canManageSettings) {
-    throw new RphAuthorizationError(
-      "RPH_SETTINGS_REQUIRED",
-      "Hanya kepala sekolah yang dapat mengelola pengaturan RPH.",
-    );
-  }
-  return context;
-}
-
-function refreshRph(planId?: string) {
-  revalidatePath("/rph");
-  revalidatePath("/rph/settings");
-  revalidatePath("/dashboard");
-  if (planId) revalidatePath(`/rph/${planId}`);
-}
+export type SaveRphPlanInput = Omit<
+  z.input<typeof planSchema>,
+  "openingItems" | "mainActivityItems" | "closingItems"
+> & {
+  openingItems?: RphActivityItem[] | Prisma.JsonValue;
+  mainActivityItems?: RphActivityItem[] | Prisma.JsonValue;
+  closingItems?: RphActivityItem[] | Prisma.JsonValue;
+};
+export type CreateTeacherLearningObjectiveInput = z.input<typeof teacherObjectiveSchema>;
 
 function isUniqueConflict(error: unknown): boolean {
   return (
@@ -179,15 +133,19 @@ function assertCompletePlan(
   status: "DRAFT" | "READY" | "DONE",
   input: {
     mainActivities: string;
+    mainActivityItems?: Array<{ activity: string }>;
     assessmentFocus: string;
     objectives: Array<{ active: boolean }>;
   },
 ) {
+  const hasMainActivities =
+    input.mainActivities.trim().length > 0 ||
+    Boolean(input.mainActivityItems?.some((item) => item.activity.trim().length > 0));
   if (
     status !== "DRAFT" &&
     (input.objectives.length === 0 ||
       !input.objectives.some((objective) => objective.active) ||
-      input.mainActivities.trim().length === 0 ||
+      !hasMainActivities ||
       input.assessmentFocus.trim().length === 0)
   ) {
     throw new RphPlanValidationError();
@@ -223,7 +181,11 @@ async function validatePlanReferences(
     }),
     input.templateId
       ? tx.rphTemplate.findFirst({
-          where: { id: input.templateId, schoolId, ...(input.templateId === existingTemplateId ? {} : { archivedAt: null }) },
+          where: {
+            id: input.templateId,
+            schoolId,
+            ...(input.templateId === existingTemplateId ? {} : { archivedAt: null }),
+          },
           select: { id: true },
         })
       : Promise.resolve(null),
@@ -243,6 +205,7 @@ async function validatePlanReferences(
 
   assertCompletePlan(input.status, {
     mainActivities: input.mainActivities,
+    mainActivityItems: input.mainActivityItems,
     assessmentFocus: input.assessmentFocus,
     objectives,
   });
@@ -262,11 +225,22 @@ async function replaceObjectives(
   }
 }
 
+function localDateOnly(now = new Date()): Date {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return new Date(`${year}-${month}-${day}T00:00:00.000Z`);
+}
+
 export async function saveRphPlan(
   input: SaveRphPlanInput,
 ): Promise<{ id: string; status: RphPlanStatus }> {
   await requirePlanManager();
-  const parsed = planSchema.parse(input);
+  const rawParsed = planSchema.parse(input);
+  const parsed = {
+    ...rawParsed,
+    ...normalizeActivitySections(rawParsed),
+  };
 
   const result = await withPlanConflictMessage(() =>
     db.$transaction(async (tx) => {
@@ -297,8 +271,11 @@ export async function saveRphPlan(
         subtheme: parsed.subtheme,
         durationMinutes: parsed.durationMinutes,
         opening: parsed.opening,
+        openingItems: parsed.openingItems,
         mainActivities: parsed.mainActivities,
+        mainActivityItems: parsed.mainActivityItems,
         closing: parsed.closing,
+        closingItems: parsed.closingItems,
         materials: parsed.materials,
         assessmentFocus: parsed.assessmentFocus,
         assessmentTechniques: parsed.assessmentTechniques,
@@ -349,13 +326,6 @@ export async function saveRphPlan(
   return result;
 }
 
-function localDateOnly(now = new Date()): Date {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return new Date(`${year}-${month}-${day}T00:00:00.000Z`);
-}
-
 export async function duplicateRphPlan(input: {
   planId: string;
   date?: string;
@@ -378,6 +348,7 @@ export async function duplicateRphPlan(input: {
       });
       if (!source) throw new RphRecordNotFoundError();
 
+      const sourceActivities = withResolvedActivityItems(source);
       const duplicate = await tx.rphPlan.create({
         data: {
           schoolId,
@@ -390,9 +361,12 @@ export async function duplicateRphPlan(input: {
           theme: source.theme,
           subtheme: source.subtheme,
           durationMinutes: source.durationMinutes,
-          opening: source.opening,
-          mainActivities: source.mainActivities,
-          closing: source.closing,
+          opening: sourceActivities.opening,
+          openingItems: sourceActivities.openingItems,
+          mainActivities: sourceActivities.mainActivities,
+          mainActivityItems: sourceActivities.mainActivityItems,
+          closing: sourceActivities.closing,
+          closingItems: sourceActivities.closingItems,
           materials: source.materials,
           assessmentFocus: source.assessmentFocus,
           assessmentTechniques: normalizeAssessmentTechniques(source.assessmentTechniques),
@@ -448,6 +422,7 @@ export async function updateRphStatus(input: {
         id: true,
         status: true,
         mainActivities: true,
+        mainActivityItems: true,
         assessmentFocus: true,
         objectives: { select: { objective: { select: { active: true } } } },
       },
@@ -458,6 +433,10 @@ export async function updateRphStatus(input: {
 
     assertCompletePlan(parsed.status, {
       mainActivities: plan.mainActivities,
+      mainActivityItems: resolveActivityItems(
+        plan.mainActivityItems,
+        plan.mainActivities,
+      ),
       assessmentFocus: plan.assessmentFocus,
       objectives: plan.objectives.map(({ objective }) => objective),
     });
@@ -519,161 +498,72 @@ export async function archiveRphPlan(input: { planId: string }): Promise<void> {
   refreshRph(parsed.planId);
 }
 
-export async function saveLearningGroup(
-  input: SaveLearningGroupInput,
-): Promise<{ id: string }> {
-  await requireSettingsManager();
-  const parsed = groupSchema.parse(input);
+export async function createTeacherLearningObjective(
+  input: CreateTeacherLearningObjectiveInput,
+) {
+  await requirePlanManager();
+  const parsed = teacherObjectiveSchema.parse(input);
 
-  const result = await db.$transaction(async (tx) => {
-    const actor = await requireSettingsManager(tx);
+  const created = await db.$transaction(async (tx) => {
+    const actor = await requirePlanManager(tx);
     const schoolId = actor.membership.schoolId;
-    const existing = parsed.id
-      ? await tx.learningGroup.findFirst({ where: { id: parsed.id, schoolId } })
-      : null;
-    if (parsed.id && !existing) throw new RphRecordNotFoundError();
 
-    const group = existing
-      ? await tx.learningGroup.update({
-          where: { schoolId_id: { schoolId, id: existing.id } },
-          data: { name: parsed.name, ageBand: parsed.ageBand },
-          select: { id: true },
-        })
-      : await tx.learningGroup.create({
-          data: { schoolId, name: parsed.name, ageBand: parsed.ageBand },
-          select: { id: true },
-        });
-    await recordAudit(
-      {
-        actorUserId: actor.membership.userId,
+    const existingDuplicate = await tx.learningObjective.findFirst({
+      where: {
         schoolId,
-        action: "RPH_GROUP_SAVED",
-        entityType: "LearningGroup",
-        entityId: group.id,
-        metadata: {},
+        OR: [
+          { code: { equals: parsed.code, mode: "insensitive" } },
+          { title: { equals: parsed.title, mode: "insensitive" } },
+        ],
       },
-      tx,
-    );
-    return group;
-  });
+      select: { code: true, title: true },
+    });
 
-  refreshRph();
-  return result;
-}
+    if (existingDuplicate) {
+      if (existingDuplicate.code.toLowerCase() === parsed.code.toLowerCase()) {
+        throw new RphPlanConflictError(
+          `Kode tujuan "${parsed.code}" sudah terdaftar di bank tujuan sekolah.`,
+        );
+      }
+      throw new RphPlanConflictError(
+        `Tujuan "${parsed.title}" sudah ada dengan kode ${existingDuplicate.code}.`,
+      );
+    }
 
-export async function saveLearningObjective(
-  input: SaveLearningObjectiveInput,
-): Promise<{ id: string }> {
-  await requireSettingsManager();
-  const parsed = objectiveSchema.parse(input);
+    const objective = await tx.learningObjective.create({
+      data: {
+        schoolId,
+        element: parsed.element,
+        code: parsed.code,
+        title: parsed.title,
+        description: parsed.description,
+        active: true,
+      },
+      select: {
+        id: true,
+        element: true,
+        code: true,
+        title: true,
+        description: true,
+      },
+    });
 
-  const result = await db.$transaction(async (tx) => {
-    const actor = await requireSettingsManager(tx);
-    const schoolId = actor.membership.schoolId;
-    const existing = parsed.id
-      ? await tx.learningObjective.findFirst({ where: { id: parsed.id, schoolId } })
-      : null;
-    if (parsed.id && !existing) throw new RphRecordNotFoundError();
-
-    const data = {
-      element: parsed.element,
-      code: parsed.code,
-      title: parsed.title,
-      description: parsed.description,
-      active: parsed.active,
-    };
-    const objective = existing
-      ? await tx.learningObjective.update({
-          where: { schoolId_id: { schoolId, id: existing.id } },
-          data,
-          select: { id: true },
-        })
-      : await tx.learningObjective.create({
-          data: { ...data, schoolId },
-          select: { id: true },
-        });
     await recordAudit(
       {
         actorUserId: actor.membership.userId,
         schoolId,
-        action: "RPH_OBJECTIVE_SAVED",
+        action: "RPH_OBJECTIVE_CREATED_BY_TEACHER",
         entityType: "LearningObjective",
         entityId: objective.id,
-        metadata: { active: String(parsed.active) },
+        metadata: { element: parsed.element, code: parsed.code },
       },
       tx,
     );
+
     return objective;
   });
 
   refreshRph();
-  return result;
+  return created;
 }
 
-export async function saveRphTemplate(
-  input: SaveRphTemplateInput,
-): Promise<{ id: string }> {
-  await requireSettingsManager();
-  const parsed = templateSchema.parse(input);
-
-  const result = await db.$transaction(async (tx) => {
-    const actor = await requireSettingsManager(tx);
-    const schoolId = actor.membership.schoolId;
-    const existing = parsed.id
-      ? await tx.rphTemplate.findFirst({ where: { id: parsed.id, schoolId, archivedAt: null } })
-      : null;
-    if (parsed.id && !existing) throw new RphRecordNotFoundError();
-
-    const data = {
-      name: parsed.name,
-      planLabel: parsed.planLabel,
-      theme: parsed.theme,
-      subtheme: parsed.subtheme,
-      opening: parsed.opening,
-      mainActivities: parsed.mainActivities,
-      closing: parsed.closing,
-      materials: parsed.materials,
-      assessmentFocus: parsed.assessmentFocus,
-      assessmentTechniques: parsed.assessmentTechniques,
-    };
-    const template = existing
-      ? await tx.rphTemplate.update({
-          where: { schoolId_id: { schoolId, id: existing.id } },
-          data,
-          select: { id: true },
-        })
-      : await tx.rphTemplate.create({
-          data: { ...data, schoolId },
-          select: { id: true },
-        });
-    await recordAudit(
-      {
-        actorUserId: actor.membership.userId,
-        schoolId,
-        action: "RPH_TEMPLATE_SAVED",
-        entityType: "RphTemplate",
-        entityId: template.id,
-        metadata: { planLabel: parsed.planLabel },
-      },
-      tx,
-    );
-    return template;
-  });
-
-  refreshRph();
-  return result;
-}
-
-export async function archiveRphTemplate(input: { templateId: string }): Promise<void> {
-  await requireSettingsManager();
-  const templateId = idSchema.parse(input.templateId);
-  await db.$transaction(async (tx) => {
-    const actor = await requireSettingsManager(tx);
-    const schoolId = actor.membership.schoolId;
-    const template = await tx.rphTemplate.findFirst({ where: { id: templateId, schoolId, archivedAt: null }, select: { id: true } });
-    if (!template) throw new RphRecordNotFoundError();
-    await tx.rphTemplate.update({ where: { schoolId_id: { schoolId, id: templateId } }, data: { archivedAt: new Date() } });
-    await recordAudit({ actorUserId: actor.membership.userId, schoolId, action: "RPH_TEMPLATE_ARCHIVED", entityType: "RphTemplate", entityId: templateId, metadata: {} }, tx);
-  });
-  refreshRph();
-}

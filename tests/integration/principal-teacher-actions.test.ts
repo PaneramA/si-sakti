@@ -5,7 +5,7 @@ const { requireSessionMock } = vi.hoisted(() => ({
   requireSessionMock: vi.fn(),
 }));
 
-vi.mock("../../lib/auth", () => ({ requireSession: requireSessionMock }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import {
@@ -13,9 +13,9 @@ import {
   resetTeacherPassword,
   updateModulePermission,
 } from "../../app/(protected)/school/users/actions";
-import { auditActionsForCurrentSession } from "../../lib/audit";
-import { db } from "../../lib/db";
-import { permissionFor } from "../../lib/permissions";
+import { auditActionsForCurrentSession } from "../../lib/core/audit";
+import { db } from "../../lib/core/db";
+import { permissionFor } from "../../lib/core/permissions";
 
 describe("Principal teacher actions", () => {
   const schoolIds: string[] = [];

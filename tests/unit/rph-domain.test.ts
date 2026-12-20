@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 
 describe("RPH domain", () => {
   let schoolId: string;

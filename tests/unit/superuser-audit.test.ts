@@ -5,10 +5,10 @@ const { requireSuperuser, findMany } = vi.hoisted(() => ({
   findMany: vi.fn(),
 }));
 
-vi.mock("../../lib/school-context", () => ({ requireSuperuser }));
-vi.mock("../../lib/db", () => ({ db: { auditLog: { findMany } } }));
+vi.mock("../../lib/core/school-context", () => ({ requireSuperuser }));
+vi.mock("../../lib/core/db", () => ({ db: { auditLog: { findMany } } }));
 
-import { recentAuditForManagedSchools } from "../../lib/audit";
+import { recentAuditForManagedSchools } from "../../lib/core/audit";
 
 beforeEach(() => {
   requireSuperuser.mockReset();

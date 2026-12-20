@@ -4,16 +4,16 @@ const { requireSessionMock } = vi.hoisted(() => ({
   requireSessionMock: vi.fn(),
 }));
 
-vi.mock("../../lib/auth", () => ({
+vi.mock("../../lib/core/auth", () => ({
   requireSession: requireSessionMock,
 }));
 
-import { auditActionsForCurrentSession } from "../../lib/audit";
-import { db } from "../../lib/db";
+import { auditActionsForCurrentSession } from "../../lib/core/audit";
+import { db } from "../../lib/core/db";
 import {
   requireActiveMembership,
   requireModulePermission,
-} from "../../lib/school-context";
+} from "../../lib/core/school-context";
 
 describe("active school context", () => {
   const schoolIds: string[] = [];

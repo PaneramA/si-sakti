@@ -1,13 +1,11 @@
-import type { Prisma, RphPlanStatus } from "@prisma/client";
+import type { Prisma, RphPlanStatus, RphTemplate } from "@prisma/client";
 import { z } from "zod";
 
-import { db } from "./db";
-import {
-  type ActiveMembership,
-  type PermissionLevel,
-  canAccess,
-} from "./permissions";
-import { requireActiveMembership } from "./school-context";
+import { db } from "../core/db";
+import { resolveModuleContext } from "../core/guards";
+import type { ActiveMembership } from "../core/permissions";
+import { getSchoolStorageUsage } from "../core/storage";
+import { withResolvedActivityItems } from "./activities";
 
 export type RphAccess = {
   membership: ActiveMembership;
@@ -49,8 +47,10 @@ export class RphPlanValidationError extends Error {
 export class RphPlanConflictError extends Error {
   readonly code = "RPH_PLAN_CONFLICT";
 
-  constructor() {
-    super("RPH untuk kelompok, tanggal, dan sesi tersebut sudah ada. Pilih sesi lain.");
+  constructor(
+    message = "RPH untuk kelompok, tanggal, dan sesi tersebut sudah ada. Pilih sesi lain.",
+  ) {
+    super(message);
     this.name = "RphPlanConflictError";
   }
 }
@@ -73,58 +73,73 @@ export class RphPlanStatusTransitionError extends Error {
   }
 }
 
+export type SchoolLetterheadDTO = {
+  schoolName: string;
+  letterheadSubtitle: string;
+  address: string;
+  phone: string;
+  email: string;
+  npsn: string;
+  principalName: string;
+  logoFile: { id: string; originalName: string } | null;
+};
+
+export async function getSchoolLetterhead(
+  schoolId: string,
+  client: Prisma.TransactionClient = db,
+): Promise<SchoolLetterheadDTO> {
+  const school = await client.school.findUniqueOrThrow({
+    where: { id: schoolId },
+    select: {
+      name: true,
+      letterheadSubtitle: true,
+      address: true,
+      phone: true,
+      email: true,
+      npsn: true,
+      principalName: true,
+      logoFile: {
+        select: {
+          id: true,
+          originalName: true,
+          archivedAt: true,
+        },
+      },
+    },
+  });
+
+  return {
+    schoolName: school.name,
+    letterheadSubtitle: school.letterheadSubtitle ?? "",
+    address: school.address ?? "",
+    phone: school.phone ?? "",
+    email: school.email ?? "",
+    npsn: school.npsn ?? "",
+    principalName: school.principalName ?? "",
+    logoFile:
+      school.logoFile && !school.logoFile.archivedAt
+        ? { id: school.logoFile.id, originalName: school.logoFile.originalName }
+        : null,
+  };
+}
+
 export type RphContext = RphAccess & { membershipId: string };
 
 export async function requireRphContext(
   client: Prisma.TransactionClient = db,
 ): Promise<RphContext> {
-  const membership = await requireActiveMembership(client);
-  const persistedMembership = await client.schoolMembership.findFirst({
-    where: {
-      userId: membership.userId,
-      schoolId: membership.schoolId,
-    },
-    select: {
-      id: true,
-      permissions: {
-        where: { module: "RPH" },
-        select: { level: true },
-        take: 1,
-      },
-    },
-  });
-
-  if (!persistedMembership || membership.role === "SUPERUSER") {
-    throw new RphAuthorizationError(
-      "RPH_ACCESS_DENIED",
-      "Pengguna tidak memiliki akses ke modul RPH di sekolah aktif.",
-    );
-  }
-
-  if (membership.role === "PRINCIPAL") {
-    return {
-      membership,
-      membershipId: persistedMembership.id,
-      level: "MANAGE",
-      canManagePlan: false,
-      canManageSettings: true,
-    };
-  }
-
-  const level: PermissionLevel = persistedMembership.permissions[0]?.level ?? "NONE";
-  if (level !== "VIEW" && level !== "MANAGE") {
-    throw new RphAuthorizationError(
-      "RPH_ACCESS_DENIED",
-      "Pengguna tidak memiliki akses ke modul RPH di sekolah aktif.",
-    );
-  }
-
+  const ctx = await resolveModuleContext(
+    "RPH",
+    client,
+    (message) => new RphAuthorizationError("RPH_ACCESS_DENIED", message),
+  );
+  const isPrincipal = ctx.membership.role === "PRINCIPAL";
   return {
-    membership,
-    membershipId: persistedMembership.id,
-    level,
-    canManagePlan: canAccess(level, "MANAGE"),
-    canManageSettings: false,
+    membership: ctx.membership,
+    membershipId: ctx.membershipId,
+    level: ctx.level,
+    canManagePlan: !isPrincipal && ctx.canManage,
+    canManageSettings: isPrincipal,
   };
 }
 
@@ -189,6 +204,15 @@ export async function listRphPlans(input?: {
   });
 }
 
+export async function listRphGroups(): Promise<Array<{ id: string; name: string }>> {
+  const context = await requireRphContext();
+  return db.learningGroup.findMany({
+    where: { schoolId: context.membership.schoolId },
+    select: { id: true, name: true },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
+}
+
 export async function getRphEditorData(planId?: string) {
   const context = await requireRphContext();
   const id = planId
@@ -197,20 +221,27 @@ export async function getRphEditorData(planId?: string) {
   const schoolId = context.membership.schoolId;
   const teacherPlanScope =
     context.membership.role === "TEACHER" ? context.membershipId : undefined;
+  const loadEditorCatalog = context.canManagePlan;
 
-  const [groups, objectives, templates, plan] = await Promise.all([
-    db.learningGroup.findMany({
-      where: { schoolId },
-      orderBy: [{ name: "asc" }, { id: "asc" }],
-    }),
-    db.learningObjective.findMany({
-      where: { schoolId, active: true },
-      orderBy: [{ code: "asc" }, { id: "asc" }],
-    }),
-    db.rphTemplate.findMany({
-      where: { schoolId, archivedAt: null },
-      orderBy: [{ name: "asc" }, { id: "asc" }],
-    }),
+  const [groups, objectives, templates, plan, letterhead] = await Promise.all([
+    loadEditorCatalog
+      ? db.learningGroup.findMany({
+          where: { schoolId },
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+        })
+      : Promise.resolve([]),
+    loadEditorCatalog
+      ? db.learningObjective.findMany({
+          where: { schoolId, active: true },
+          orderBy: [{ code: "asc" }, { id: "asc" }],
+        })
+      : Promise.resolve([]),
+    loadEditorCatalog
+      ? db.rphTemplate.findMany({
+          where: { schoolId, archivedAt: null },
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+        })
+      : Promise.resolve([] as RphTemplate[]),
     id
       ? db.rphPlan.findFirst({
           where: {
@@ -225,14 +256,36 @@ export async function getRphEditorData(planId?: string) {
               select: { user: { select: { id: true, name: true } } },
             },
             objectives: { include: { objective: true } },
+            attachments: {
+              where: { file: { archivedAt: null } },
+              orderBy: { createdAt: "desc" },
+              include: {
+                file: {
+                  select: {
+                    id: true,
+                    originalName: true,
+                    mimeType: true,
+                    sizeBytes: true,
+                  },
+                },
+              },
+            },
           },
         })
       : Promise.resolve(null),
+    getSchoolLetterhead(schoolId),
   ]);
 
   if (id && !plan) {
     throw new RphRecordNotFoundError();
   }
+
+  const canEditPlan =
+    context.canManagePlan &&
+    (!plan ||
+      (plan.creatorMembershipId === context.membershipId &&
+        plan.status !== "ARCHIVED"));
+  const storageUsage = id && canEditPlan ? await getSchoolStorageUsage(schoolId) : null;
 
   return {
     access: {
@@ -243,13 +296,11 @@ export async function getRphEditorData(planId?: string) {
     } satisfies RphAccess,
     groups,
     objectives,
-    templates,
-    plan,
-    canEditPlan:
-      context.canManagePlan &&
-      (!plan ||
-        (plan.creatorMembershipId === context.membershipId &&
-          plan.status !== "ARCHIVED")),
+    templates: templates.map(withResolvedActivityItems),
+    plan: plan ? withResolvedActivityItems(plan) : null,
+    letterhead,
+    storageUsage,
+    canEditPlan,
   };
 }
 
@@ -263,7 +314,7 @@ export async function getRphSettingsData() {
   }
 
   const schoolId = context.membership.schoolId;
-  const [groups, objectives, templates] = await Promise.all([
+  const [groups, objectives, templates, letterhead] = await Promise.all([
     db.learningGroup.findMany({
       where: { schoolId },
       orderBy: [{ name: "asc" }, { id: "asc" }],
@@ -276,7 +327,13 @@ export async function getRphSettingsData() {
       where: { schoolId, archivedAt: null },
       orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
+    getSchoolLetterhead(schoolId),
   ]);
 
-  return { groups, objectives, templates };
+  return {
+    groups,
+    objectives,
+    templates: templates.map(withResolvedActivityItems),
+    letterhead,
+  };
 }

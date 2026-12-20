@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-const actions = vi.hoisted(() => ({ saveRphPlan: vi.fn(), duplicateRphPlan: vi.fn(), archiveRphPlan: vi.fn() }));
-vi.mock("../../app/(protected)/rph/actions", () => actions);
-vi.mock("../../lib/db", () => ({ db: {} }));
-vi.mock("../../lib/school-context", () => ({ requireActiveMembership: vi.fn() }));
+const actions = vi.hoisted(() => ({
+  saveRphPlan: vi.fn(),
+  duplicateRphPlan: vi.fn(),
+  archiveRphPlan: vi.fn(),
+  createTeacherLearningObjective: vi.fn(),
+}));
+vi.mock("../../app/(protected)/rph/plan-actions", () => actions);
+vi.mock("../../lib/core/db", () => ({ db: {} }));
+vi.mock("../../lib/core/school-context", () => ({ requireActiveMembership: vi.fn() }));
 
-import { archivePlan, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
-import type { SaveRphPlanInput } from "../../app/(protected)/rph/actions";
-import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph";
+import { archivePlan, createObjective, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
+import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
+import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph/rph";
 
 const input: SaveRphPlanInput = {
   learningGroupId: "group-1", date: "2026-09-16", session: "Pagi", planLabel: "RPH",
@@ -68,5 +73,37 @@ describe("RPH workflow feedback", () => {
     const unexpected = await savePlan(input);
     expect(unexpected).toEqual({ ok: false, message: expect.stringContaining("coba lagi") });
     expect(JSON.stringify(unexpected)).not.toContain("secret");
+  });
+
+  it("wraps createObjective success and conflict errors cleanly", async () => {
+    actions.createTeacherLearningObjective.mockResolvedValue({
+      id: "obj-new",
+      element: "JATI_DIRI",
+      code: "JD-2",
+      title: "Merapikan mainan",
+      description: "Anak mengembalikan mainan ke rak.",
+    });
+    const ok = await createObjective({
+      element: "JATI_DIRI",
+      code: "JD-2",
+      title: "Merapikan mainan",
+      description: "Anak mengembalikan mainan ke rak.",
+    });
+    expect(ok).toEqual({
+      ok: true,
+      value: expect.objectContaining({ id: "obj-new", code: "JD-2" }),
+    });
+
+    actions.createTeacherLearningObjective.mockRejectedValue(
+      new RphPlanConflictError('Kode tujuan "JD-2" sudah terdaftar.'),
+    );
+    expect(
+      await createObjective({
+        element: "JATI_DIRI",
+        code: "JD-2",
+        title: "Merapikan mainan",
+        description: "",
+      }),
+    ).toEqual({ ok: false, message: 'Kode tujuan "JD-2" sudah terdaftar.' });
   });
 });

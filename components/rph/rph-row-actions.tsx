@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import { archivePlan } from "../../app/(protected)/rph/workflow-actions";
@@ -9,7 +8,6 @@ import { archivePlan } from "../../app/(protected)/rph/workflow-actions";
 type RowStatus = "DRAFT" | "READY" | "DONE" | "ARCHIVED";
 
 export function RphRowActions({ planId, status, canManage }: { planId: string; status: RowStatus; canManage: boolean }) {
-  const router = useRouter();
   const [confirmation, setConfirmation] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; failed: boolean } | null>(null);
   const [pending, startTransition] = useTransition();
@@ -25,24 +23,25 @@ export function RphRowActions({ planId, status, canManage }: { planId: string; s
       }
       setConfirmation(false);
       setFeedback({ message: "RPH berhasil dihapus dari daftar aktif.", failed: false });
-      router.refresh();
     });
   }
 
-  const linkClass = "inline-flex min-h-9 items-center justify-center rounded-[5px] border px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+  const linkClass = "inline-flex min-h-8 items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C58] focus-visible:ring-offset-2";
+
+  const directEdit = canManage && status === "DRAFT";
 
   return (
-    <div className="min-w-0 md:min-w-[220px]">
-      <div aria-label="Aksi RPH" className="flex flex-wrap items-center gap-2">
-        <Link className={`${linkClass} ${canManage ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700" : "border-blue-200 bg-white text-blue-700 hover:bg-blue-50"}`} href={detailHref}>
-          {canManage ? "Ubah" : "Lihat"}
+    <div className="w-full min-w-0">
+      <div aria-label="Aksi RPH" className="flex flex-wrap items-center gap-1.5">
+        <Link className={`${linkClass} ${directEdit ? "border-[#0F5C58] bg-[#0F5C58] text-white hover:bg-[#0C4B48]" : "border-stone-300 bg-white text-[#0F5C58] hover:bg-teal-50"}`} href={detailHref}>
+          {directEdit ? "Ubah" : "Lihat"}
         </Link>
         {canManage && status !== "ARCHIVED" && (
-          <button className="inline-flex min-h-9 items-center justify-center rounded-[5px] border border-red-200 bg-white px-3 py-1.5 text-sm font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2" disabled={pending} onClick={() => { setFeedback(null); setConfirmation(true); }} type="button">
+          <button className="inline-flex min-h-8 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2" disabled={pending} onClick={() => { setFeedback(null); setConfirmation(true); }} type="button">
             Hapus
           </button>
         )}
-        <Link className={`${linkClass} border-slate-300 bg-white text-slate-700 hover:bg-slate-50`} href={`${detailHref}?print=1`}>
+        <Link className={`${linkClass} border-stone-300 bg-white text-slate-700 hover:bg-stone-50`} href={`${detailHref}?print=1`}>
           Cetak
         </Link>
       </div>

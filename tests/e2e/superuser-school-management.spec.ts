@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 
 test("Superuser creates a school, adds a Principal, and resets that Principal's login", async ({ page, browser }) => {
   const suffix = randomUUID();
@@ -17,25 +17,27 @@ test("Superuser creates a school, adds a Principal, and resets that Principal's 
     await page.getByRole("button", { name: "Masuk ke Dashboard" }).click();
     await expect(page.getByRole("heading", { name: "Dashboard Superuser" })).toBeVisible();
     await page.getByRole("main").getByRole("link", { name: "Kelola sekolah", exact: true }).click();
+    await page.getByRole("button", { name: "Tambah sekolah" }).click();
     const schoolForm = page.getByRole("form", { name: "Tambah sekolah" });
     await schoolForm.getByLabel("Nama sekolah").fill(schoolName);
     await schoolForm.getByLabel("Nama kepala sekolah").fill("Ibu Dina");
     await schoolForm.getByLabel("Email kepala sekolah").fill(email);
     await schoolForm.getByLabel("Kata sandi sementara").fill(password);
     await schoolForm.getByRole("button", { name: "Simpan sekolah" }).click();
-    await expect(schoolForm.getByRole("status")).toContainText("berhasil");
+    await expect(page.getByRole("status")).toContainText("berhasil");
     await expect(page.getByRole("heading", { name: `Sekolah aktif: ${schoolName}` })).toBeVisible();
+    await page.getByRole("button", { name: "Tambah kepala sekolah" }).click();
     const addForm = page.getByRole("form", { name: "Tambah kepala sekolah" });
     await addForm.getByLabel("Nama kepala sekolah").fill("Ibu Rani");
     await addForm.getByLabel("Email kepala sekolah").fill(secondEmail);
     await addForm.getByLabel("Kata sandi sementara").fill(password);
     await addForm.getByRole("button", { name: "Simpan kepala sekolah" }).click();
-    await expect(addForm.getByRole("status")).toContainText("berhasil");
-    await page.getByRole("article").filter({ has: page.getByText(email, { exact: true }) }).getByText("Reset kata sandi kepala sekolah", { exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("berhasil");
+    await page.getByRole("article").filter({ has: page.getByText(email, { exact: true }) }).getByRole("button", { name: "Reset kata sandi kepala sekolah", exact: true }).click();
     const resetForm = page.getByRole("form", { name: `Reset kata sandi ${email}` });
     await resetForm.getByLabel("Kata sandi baru").fill(replacement);
     await resetForm.getByRole("button", { name: "Reset kata sandi", exact: true }).click();
-    await expect(resetForm.getByRole("status")).toContainText("berhasil");
+    await expect(page.getByRole("status")).toContainText("berhasil");
     await page.reload();
     await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
     const context = await browser.newContext();

@@ -1,19 +1,39 @@
 "use server";
 
 import { z } from "zod";
-import { archiveRphPlan, duplicateRphPlan, saveRphPlan, type SaveRphPlanInput } from "./actions";
-import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../../lib/rph";
+import {
+  archiveRphPlan,
+  createTeacherLearningObjective,
+  duplicateRphPlan,
+  saveRphPlan,
+  type CreateTeacherLearningObjectiveInput,
+  type SaveRphPlanInput,
+} from "./plan-actions";
+import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../../lib/rph/rph";
 
 export type WorkflowResult<T> = { ok: true; value: T } | { ok: false; message: string };
 
-async function feedback<T>(operation: () => Promise<T>): Promise<WorkflowResult<T>> {
+async function feedback<T>(
+  operation: () => Promise<T>,
+  zodMessage = "Periksa kelompok, tanggal, sesi, durasi (1–1440 menit), dan panjang isian. Semua identitas wajib diisi.",
+): Promise<WorkflowResult<T>> {
   try {
     return { ok: true, value: await operation() };
   } catch (error) {
     if (error instanceof RphPlanValidationError) return { ok: false, message: "Pilih tujuan aktif, isi kegiatan inti, dan fokus asesmen sebelum menandai siap atau selesai." };
     if (error instanceof RphPlanStatusTransitionError) return { ok: false, message: error.message };
     if (error instanceof RphPlanConflictError || error instanceof RphRecordNotFoundError || error instanceof RphAuthorizationError) return { ok: false, message: error.message };
-    if (error instanceof z.ZodError) return { ok: false, message: "Periksa kelompok, tanggal, sesi, durasi (1–1440 menit), dan panjang isian. Semua identitas wajib diisi." };
+    if (error instanceof z.ZodError) {
+      const first = error.issues[0];
+      if (zodMessage === "__ISSUE__" || first?.code === "custom") {
+        return {
+          ok: false,
+          message:
+            first?.message ?? "Periksa elemen, kode, dan judul tujuan pembelajaran.",
+        };
+      }
+      return { ok: false, message: zodMessage };
+    }
     return { ok: false, message: "RPH gagal disimpan. Muat ulang halaman dan coba lagi." };
   }
 }
@@ -28,4 +48,8 @@ export async function duplicatePlan(input: { planId: string; date?: string; sess
 
 export async function archivePlan(input: { planId: string }) {
   return feedback(async () => { await archiveRphPlan(input); return null; });
+}
+
+export async function createObjective(input: CreateTeacherLearningObjectiveInput) {
+  return feedback(() => createTeacherLearningObjective(input), "__ISSUE__");
 }

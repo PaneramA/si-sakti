@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 import {
   type ActiveMembership,
   listSchoolMembers,
   permissionFor,
-} from "../../lib/permissions";
+} from "../../lib/core/permissions";
 
 describe("school data isolation", () => {
   const schoolIds: string[] = [];

@@ -5,11 +5,11 @@ import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { recordAudit } from "../../../../lib/audit";
-import { db } from "../../../../lib/db";
-import { hashControlledPassword, passwordSchema } from "../../../../lib/password-policy";
-import { replaceControlledCredential, requireSingleSchoolResetTarget } from "../../../../lib/controlled-credentials";
-import { requireSuperuser } from "../../../../lib/school-context";
+import { recordAudit } from "../../../../lib/core/audit";
+import { db } from "../../../../lib/core/db";
+import { hashControlledPassword, passwordSchema } from "../../../../lib/core/password-policy";
+import { replaceControlledCredential, requireSingleSchoolResetTarget } from "../../../../lib/core/controlled-credentials";
+import { requireSuperuser } from "../../../../lib/core/school-context";
 
 const principalSchema = z.object({
   principalName: z.string().trim().min(1).max(120),

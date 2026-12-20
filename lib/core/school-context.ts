@@ -1,6 +1,8 @@
+import type { Prisma } from "@prisma/client";
+import { cache } from "react";
+
 import { requireSession } from "./auth";
 import { db } from "./db";
-import type { Prisma } from "@prisma/client";
 import {
   type ActiveMembership,
   type ModuleKey,
@@ -29,7 +31,9 @@ export class SuperuserRequiredError extends Error {
   }
 }
 
-export async function requireActiveMembership(client: Prisma.TransactionClient = db): Promise<ActiveMembership> {
+async function fetchActiveMembership(
+  client: Prisma.TransactionClient,
+): Promise<ActiveMembership> {
   const session = await requireSession();
   const userContext = await client.user.findUnique({
     where: { id: session.user.id },
@@ -53,6 +57,16 @@ export async function requireActiveMembership(client: Prisma.TransactionClient =
   }
 
   return membership;
+}
+
+const fetchCachedActiveMembership = cache(() => fetchActiveMembership(db));
+
+export async function requireActiveMembership(
+  client: Prisma.TransactionClient = db,
+): Promise<ActiveMembership> {
+  return client === db
+    ? fetchCachedActiveMembership()
+    : fetchActiveMembership(client);
 }
 
 export async function requireSuperuser(client: Prisma.TransactionClient = db): Promise<ActiveMembership> {

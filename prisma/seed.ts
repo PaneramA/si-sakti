@@ -219,6 +219,347 @@ async function main() {
       assessmentTechniques: "Observasi, Catatan anekdot",
     },
   });
+
+  const academicYear = await prisma.academicYear.upsert({
+    where: { id: "seed-academic-year-tk-ceria-2026" },
+    update: {
+      schoolId: school.id,
+      name: "2026/2027",
+      startsAt: new Date("2026-07-13T00:00:00.000Z"),
+      endsAt: new Date("2027-06-25T00:00:00.000Z"),
+      isActive: true,
+    },
+    create: {
+      id: "seed-academic-year-tk-ceria-2026",
+      schoolId: school.id,
+      name: "2026/2027",
+      startsAt: new Date("2026-07-13T00:00:00.000Z"),
+      endsAt: new Date("2027-06-25T00:00:00.000Z"),
+      isActive: true,
+    },
+  });
+
+  const schoolClass = await prisma.schoolClass.upsert({
+    where: { id: "seed-class-tk-ceria-b1" },
+    update: {
+      schoolId: school.id,
+      academicYearId: academicYear.id,
+      learningGroupId: "seed-learning-group-tk-ceria-b",
+      name: "Kelompok B1",
+      ageBand: "5–6 tahun",
+    },
+    create: {
+      id: "seed-class-tk-ceria-b1",
+      schoolId: school.id,
+      academicYearId: academicYear.id,
+      learningGroupId: "seed-learning-group-tk-ceria-b",
+      name: "Kelompok B1",
+      ageBand: "5–6 tahun",
+    },
+  });
+
+  const teacherMembership = await prisma.schoolMembership.findUnique({
+    where: {
+      userId_schoolId: {
+        userId: "seed-teacher-tk-ceria",
+        schoolId: school.id,
+      },
+    },
+    select: { id: true },
+  });
+
+  if (teacherMembership) {
+    await prisma.classTeacher.upsert({
+      where: {
+        classId_membershipId: {
+          classId: schoolClass.id,
+          membershipId: teacherMembership.id,
+        },
+      },
+      update: { schoolId: school.id, isHomeroom: true },
+      create: {
+        schoolId: school.id,
+        classId: schoolClass.id,
+        membershipId: teacherMembership.id,
+        isHomeroom: true,
+      },
+    });
+  }
+
+  const students = [
+    {
+      id: "seed-student-tk-ceria-1",
+      studentNumber: "2026-001",
+      name: "Alya Putri",
+      birthDate: new Date("2021-03-14T00:00:00.000Z"),
+      guardianName: "Siti Rahma",
+      emergencyPhone: "081234567890",
+    },
+    {
+      id: "seed-student-tk-ceria-2",
+      studentNumber: "2026-002",
+      name: "Bima Pratama",
+      birthDate: new Date("2021-08-22T00:00:00.000Z"),
+      guardianName: "Ahmad Pratama",
+      emergencyPhone: "081298765432",
+    },
+  ];
+
+  for (const student of students) {
+    await prisma.student.upsert({
+      where: { id: student.id },
+      update: { ...student, schoolId: school.id, status: "ACTIVE" },
+      create: { ...student, schoolId: school.id, status: "ACTIVE" },
+    });
+    await prisma.studentClassEnrollment.upsert({
+      where: {
+        studentId_classId: { studentId: student.id, classId: schoolClass.id },
+      },
+      update: { schoolId: school.id, active: true },
+      create: {
+        id: `enrollment-${student.id}`,
+        schoolId: school.id,
+        studentId: student.id,
+        classId: schoolClass.id,
+        active: true,
+      },
+    });
+  }
+
+  const principalMembership = await prisma.schoolMembership.findUnique({
+    where: {
+      userId_schoolId: {
+        userId: "seed-principal-tk-ceria",
+        schoolId: school.id,
+      },
+    },
+    select: { id: true },
+  });
+
+  if (principalMembership) {
+    const paidBill = await prisma.studentBill.upsert({
+      where: { id: "seed-bill-tk-ceria-1" },
+      update: {
+        schoolId: school.id,
+        studentId: "seed-student-tk-ceria-1",
+        title: "SPP Juli 2026",
+        periodMonth: 7,
+        periodYear: 2026,
+        amount: 250000,
+        paidAmount: 250000,
+        dueDate: new Date("2026-07-10T00:00:00.000Z"),
+        status: "PAID",
+      },
+      create: {
+        id: "seed-bill-tk-ceria-1",
+        schoolId: school.id,
+        studentId: "seed-student-tk-ceria-1",
+        title: "SPP Juli 2026",
+        periodMonth: 7,
+        periodYear: 2026,
+        amount: 250000,
+        paidAmount: 250000,
+        dueDate: new Date("2026-07-10T00:00:00.000Z"),
+        status: "PAID",
+      },
+    });
+
+    await prisma.studentBill.upsert({
+      where: { id: "seed-bill-tk-ceria-2" },
+      update: {
+        schoolId: school.id,
+        studentId: "seed-student-tk-ceria-2",
+        title: "SPP Juli 2026",
+        periodMonth: 7,
+        periodYear: 2026,
+        amount: 250000,
+        paidAmount: 0,
+        dueDate: new Date("2026-07-10T00:00:00.000Z"),
+        status: "UNPAID",
+      },
+      create: {
+        id: "seed-bill-tk-ceria-2",
+        schoolId: school.id,
+        studentId: "seed-student-tk-ceria-2",
+        title: "SPP Juli 2026",
+        periodMonth: 7,
+        periodYear: 2026,
+        amount: 250000,
+        paidAmount: 0,
+        dueDate: new Date("2026-07-10T00:00:00.000Z"),
+        status: "UNPAID",
+      },
+    });
+
+    const seedPayment = await prisma.payment.upsert({
+      where: { id: "seed-payment-tk-ceria-1" },
+      update: {
+        schoolId: school.id,
+        billId: paidBill.id,
+        studentId: "seed-student-tk-ceria-1",
+        recordedByMembershipId: principalMembership.id,
+        amount: 250000,
+        paidAt: new Date("2026-07-08T00:00:00.000Z"),
+        method: "CASH",
+        note: "Pembayaran tunai di sekolah",
+        status: "POSTED",
+      },
+      create: {
+        id: "seed-payment-tk-ceria-1",
+        schoolId: school.id,
+        billId: paidBill.id,
+        studentId: "seed-student-tk-ceria-1",
+        recordedByMembershipId: principalMembership.id,
+        amount: 250000,
+        paidAt: new Date("2026-07-08T00:00:00.000Z"),
+        method: "CASH",
+        note: "Pembayaran tunai di sekolah",
+        status: "POSTED",
+      },
+    });
+
+    await prisma.receiptRecord.upsert({
+      where: { id: "seed-receipt-tk-ceria-1" },
+      update: {
+        schoolId: school.id,
+        paymentId: seedPayment.id,
+        receiptNumber: "KW-2026-0001",
+      },
+      create: {
+        id: "seed-receipt-tk-ceria-1",
+        schoolId: school.id,
+        paymentId: seedPayment.id,
+        receiptNumber: "KW-2026-0001",
+      },
+    });
+
+    await prisma.cashTransaction.upsert({
+      where: { id: "seed-cash-tk-ceria-in-1" },
+      update: {
+        schoolId: school.id,
+        recordedByMembershipId: principalMembership.id,
+        direction: "IN",
+        category: "SPP",
+        amount: 250000,
+        occurredAt: new Date("2026-07-08T00:00:00.000Z"),
+        description: "Penerimaan SPP Juli - Alya Putri",
+        status: "POSTED",
+      },
+      create: {
+        id: "seed-cash-tk-ceria-in-1",
+        schoolId: school.id,
+        recordedByMembershipId: principalMembership.id,
+        direction: "IN",
+        category: "SPP",
+        amount: 250000,
+        occurredAt: new Date("2026-07-08T00:00:00.000Z"),
+        description: "Penerimaan SPP Juli - Alya Putri",
+        status: "POSTED",
+      },
+    });
+
+    await prisma.cashTransaction.upsert({
+      where: { id: "seed-cash-tk-ceria-out-1" },
+      update: {
+        schoolId: school.id,
+        recordedByMembershipId: principalMembership.id,
+        direction: "OUT",
+        category: "Perlengkapan Belajar",
+        amount: 85000,
+        occurredAt: new Date("2026-07-09T00:00:00.000Z"),
+        description: "Pembelian krayon dan kertas gambar",
+        status: "POSTED",
+      },
+      create: {
+        id: "seed-cash-tk-ceria-out-1",
+        schoolId: school.id,
+        recordedByMembershipId: principalMembership.id,
+        direction: "OUT",
+        category: "Perlengkapan Belajar",
+        amount: 85000,
+        occurredAt: new Date("2026-07-09T00:00:00.000Z"),
+        description: "Pembelian krayon dan kertas gambar",
+        status: "POSTED",
+      },
+    });
+
+    const item2 = await prisma.inventoryItem.upsert({
+      where: { id: "seed-inventory-tk-ceria-1" },
+      update: {
+        schoolId: school.id,
+        code: "INV-001",
+        name: "Meja Belajar Kelompok",
+        category: "Mebel",
+        location: "Ruang Kelompok B1",
+        quantity: 4,
+        acquiredAt: new Date("2025-07-15T00:00:00.000Z"),
+        condition: "GOOD",
+        notes: "Meja kayu ukuran anak",
+      },
+      create: {
+        id: "seed-inventory-tk-ceria-1",
+        schoolId: school.id,
+        code: "INV-001",
+        name: "Meja Belajar Kelompok",
+        category: "Mebel",
+        location: "Ruang Kelompok B1",
+        quantity: 4,
+        acquiredAt: new Date("2025-07-15T00:00:00.000Z"),
+        condition: "GOOD",
+        notes: "Meja kayu ukuran anak",
+      },
+    });
+
+    const swing = await prisma.inventoryItem.upsert({
+      where: { id: "seed-inventory-tk-ceria-2" },
+      update: {
+        schoolId: school.id,
+        code: "INV-002",
+        name: "Ayunan Taman",
+        category: "APE Luar",
+        location: "Halaman Bermain",
+        quantity: 2,
+        acquiredAt: new Date("2024-08-10T00:00:00.000Z"),
+        condition: "NEEDS_MAINTENANCE",
+        notes: "Rantai perlu pelumasan berkala",
+      },
+      create: {
+        id: "seed-inventory-tk-ceria-2",
+        schoolId: school.id,
+        code: "INV-002",
+        name: "Ayunan Taman",
+        category: "APE Luar",
+        location: "Halaman Bermain",
+        quantity: 2,
+        acquiredAt: new Date("2024-08-10T00:00:00.000Z"),
+        condition: "NEEDS_MAINTENANCE",
+        notes: "Rantai perlu pelumasan berkala",
+      },
+    });
+
+    if (item2 && swing) {
+      await prisma.inventoryMaintenanceLog.upsert({
+        where: { id: "seed-inventory-log-tk-ceria-1" },
+        update: {
+          schoolId: school.id,
+          itemId: swing.id,
+          recordedByMembershipId: principalMembership.id,
+          previousCondition: "GOOD",
+          newCondition: "NEEDS_MAINTENANCE",
+          note: "Cat tiang mulai terkelupas, jadwalkan pengecatan ulang",
+        },
+        create: {
+          id: "seed-inventory-log-tk-ceria-1",
+          schoolId: school.id,
+          itemId: swing.id,
+          recordedByMembershipId: principalMembership.id,
+          previousCondition: "GOOD",
+          newCondition: "NEEDS_MAINTENANCE",
+          note: "Cat tiang mulai terkelupas, jadwalkan pengecatan ulang",
+        },
+      });
+    }
+  }
 }
 
 main()

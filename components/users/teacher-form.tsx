@@ -8,13 +8,13 @@ import {
 } from "../../app/(protected)/school/users/actions";
 
 const fieldClass =
-  "mt-1 block min-h-11 w-full rounded-[5px] border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-500 focus:outline-2 focus:outline-blue-100";
+  "mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-[#FAF8F5]/60 px-3.5 py-2 text-slate-900 outline-none transition focus:border-[#0F5C58] focus:bg-white focus:ring-3 focus:ring-teal-500/15";
 const buttonClass =
-  "min-h-11 rounded-[5px] bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-2 font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-60";
+  "min-h-11 cursor-pointer rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5C58] disabled:opacity-60";
 
 type Props =
-  | { mode: "create"; schoolId: string }
-  | { mode: "reset"; membershipId: string; teacherEmail: string };
+  | { mode: "create"; schoolId: string; onDone?: (message: string) => void }
+  | { mode: "reset"; membershipId: string; teacherEmail: string; onDone?: (message: string) => void };
 
 export function TeacherForm(props: Props) {
   const id = useId();
@@ -49,11 +49,12 @@ export function TeacherForm(props: Props) {
           });
         }
         form.reset();
-        setMessage(
+        const successMessage =
           props.mode === "create"
             ? "Akun guru berhasil dibuat."
-            : "Kata sandi berhasil direset. Sesi lama telah diakhiri.",
-        );
+            : "Kata sandi berhasil direset. Sesi lama telah diakhiri.";
+        setMessage(successMessage);
+        props.onDone?.(successMessage);
       } catch {
         setFailed(true);
         setMessage(

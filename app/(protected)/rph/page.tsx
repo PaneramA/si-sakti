@@ -1,20 +1,31 @@
-import { redirect } from "next/navigation";
+import { SchoolPageShell } from "../../../components/dashboard/school-page-shell";
 import { RphList, parseRphFilters } from "../../../components/rph/rph-list";
-import { getRphAccess, getRphEditorData, listRphPlans, RphAuthorizationError } from "../../../lib/rph";
+import { guardPage } from "../../../lib/core/page-guard";
+import { getRphAccess, listRphGroups, listRphPlans, RphAuthorizationError } from "../../../lib/rph/rph";
 
 export default async function RphPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { access, filters, plans, data } = await loadList(searchParams);
-  return <RphList canManagePlan={access.canManagePlan} canManageSettings={access.canManageSettings} filters={filters} groups={data.groups} plans={plans.map((plan) => ({ ...plan, date: plan.date.toISOString().slice(0, 10) }))} />;
-}
+  const { access, filters, plans, groups } = await guardPage(
+    async () => {
+      const filters = parseRphFilters(await searchParams);
+      const [access, plans, groups] = await Promise.all([
+        getRphAccess(),
+        listRphPlans(filters),
+        listRphGroups(),
+      ]);
+      return { access, filters, plans, groups };
+    },
+    { catchErrors: [RphAuthorizationError] },
+  );
 
-async function loadList(searchParams: Promise<Record<string, string | string[] | undefined>>) {
-  try {
-    const access = await getRphAccess();
-    const filters = parseRphFilters(await searchParams);
-    const [plans, data] = await Promise.all([listRphPlans(filters), getRphEditorData()]);
-    return { access, filters, plans, data };
-  } catch (error) {
-    if (error instanceof RphAuthorizationError) redirect("/dashboard");
-    throw error;
-  }
+  return (
+    <SchoolPageShell>
+      <RphList
+        canManagePlan={access.canManagePlan}
+        canManageSettings={access.canManageSettings}
+        filters={filters}
+        groups={groups}
+        plans={plans.map((plan) => ({ ...plan, date: plan.date.toISOString().slice(0, 10) }))}
+      />
+    </SchoolPageShell>
+  );
 }

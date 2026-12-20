@@ -5,21 +5,24 @@ const { requireSessionMock, revalidatePathMock } = vi.hoisted(() => ({
   revalidatePathMock: vi.fn(),
 }));
 
-vi.mock("../../lib/auth", () => ({ requireSession: requireSessionMock }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
 
 import {
   archiveRphPlan,
-  archiveRphTemplate,
+  createTeacherLearningObjective,
   duplicateRphPlan,
+  saveRphPlan,
+  updateRphStatus,
+} from "../../app/(protected)/rph/plan-actions";
+import {
+  archiveRphTemplate,
   saveLearningGroup,
   saveLearningObjective,
-  saveRphPlan,
   saveRphTemplate,
-  updateRphStatus,
-} from "../../app/(protected)/rph/actions";
-import { db } from "../../lib/db";
-import { getRphAccess, getRphEditorData, getRphSettingsData } from "../../lib/rph";
+} from "../../app/(protected)/rph/settings-actions";
+import { db } from "../../lib/core/db";
+import { getRphAccess, getRphEditorData, getRphSettingsData } from "../../lib/rph/rph";
 
 describe("RPH actions", () => {
   const schoolIds: string[] = [];
@@ -1016,5 +1019,113 @@ describe("RPH actions", () => {
       plan: { id: plan.id, status: "ARCHIVED" },
       canEditPlan: false,
     });
+  });
+
+  it("allows MANAGE teachers to add active bank objectives, rejects duplicates and non-teacher roles", async () => {
+    actAs(manager);
+    const created = await createTeacherLearningObjective({
+      element: "JATI_DIRI",
+      code: "JD-99",
+      title: "Mandiri merapikan alat bermain",
+      description: "Anak mengembalikan alat ke tempat semula.",
+    });
+    expect(created).toMatchObject({ code: "JD-99", title: "Mandiri merapikan alat bermain" });
+
+    const editorData = await getRphEditorData();
+    expect(editorData.objectives.some((item) => item.id === created.id)).toBe(true);
+
+    const audit = await db.auditLog.findFirst({
+      where: { schoolId: activeSchoolId, entityId: created.id, action: "RPH_OBJECTIVE_CREATED_BY_TEACHER" },
+    });
+    expect(audit).not.toBeNull();
+
+    await expect(
+      createTeacherLearningObjective({
+        element: "JATI_DIRI",
+        code: "jd-99",
+        title: "Judul berbeda",
+        description: "",
+      }),
+    ).rejects.toMatchObject({ name: "RphPlanConflictError" });
+
+    for (const actor of [viewer, noAccess, principal]) {
+      actAs(actor);
+      await expect(
+        createTeacherLearningObjective({
+          element: "JATI_DIRI",
+          code: "JD-100",
+          title: "Ditolak",
+          description: "",
+        }),
+      ).rejects.toMatchObject({ name: "RphAuthorizationError" });
+    }
+  });
+
+  it("persists structured timed activity items on plans, duplicates, and templates while keeping text synced", async () => {
+    actAs(principal);
+    const tpl = await saveRphTemplate({
+      name: "Template Jadwal",
+      planLabel: "RPH",
+      theme: "Alam",
+      subtheme: "Taman",
+      opening: "",
+      mainActivities: "",
+      closing: "",
+      openingItems: [
+        { time: "07:30", activity: "Penyambutan anak" },
+        { time: "", activity: "" },
+      ],
+      mainActivityItems: [{ time: "08:00", activity: "Eksplorasi taman" }],
+      closingItems: [{ time: "09:15", activity: "Refleksi pulang" }],
+      materials: "Alat tulis",
+      assessmentFocus: "Kolaborasi",
+      assessmentTechniques: "Observasi",
+    });
+
+    const savedTemplate = await db.rphTemplate.findUniqueOrThrow({ where: { id: tpl.id } });
+    expect(savedTemplate.openingItems).toEqual([{ time: "07:30", activity: "Penyambutan anak" }]);
+    expect(savedTemplate.opening).toBe("07:30 — Penyambutan anak");
+    expect(savedTemplate.mainActivityItems).toEqual([{ time: "08:00", activity: "Eksplorasi taman" }]);
+    expect(savedTemplate.closingItems).toEqual([{ time: "09:15", activity: "Refleksi pulang" }]);
+
+    actAs(manager);
+    await expect(
+      saveRphPlan(
+        planInput({
+          openingItems: [{ time: "07:30", activity: "   " }],
+        }),
+      ),
+    ).rejects.toThrow();
+
+    const created = await saveRphPlan(
+      planInput({
+        templateId: tpl.id,
+        status: "READY",
+        opening: "",
+        mainActivities: "",
+        closing: "",
+        openingItems: [{ time: "07:30", activity: "Salam & doa pagi" }],
+        mainActivityItems: [{ time: "08:15", activity: "Menanam bibit" }],
+        closingItems: [{ time: "09:30", activity: "Berbagi cerita" }],
+      }),
+    );
+
+    const savedPlan = await db.rphPlan.findUniqueOrThrow({ where: { id: created.id } });
+    expect(savedPlan.openingItems).toEqual([{ time: "07:30", activity: "Salam & doa pagi" }]);
+    expect(savedPlan.opening).toBe("07:30 — Salam & doa pagi");
+    expect(savedPlan.mainActivityItems).toEqual([{ time: "08:15", activity: "Menanam bibit" }]);
+    expect(savedPlan.mainActivities).toBe("08:15 — Menanam bibit");
+    expect(savedPlan.closingItems).toEqual([{ time: "09:30", activity: "Berbagi cerita" }]);
+    expect(savedPlan.closing).toBe("09:30 — Berbagi cerita");
+
+    const duplicated = await duplicateRphPlan({
+      planId: created.id,
+      date: "2026-09-18",
+      session: "Siang",
+    });
+    const dupPlan = await db.rphPlan.findUniqueOrThrow({ where: { id: duplicated.id } });
+    expect(dupPlan.openingItems).toEqual([{ time: "07:30", activity: "Salam & doa pagi" }]);
+    expect(dupPlan.mainActivityItems).toEqual([{ time: "08:15", activity: "Menanam bibit" }]);
+    expect(dupPlan.closingItems).toEqual([{ time: "09:30", activity: "Berbagi cerita" }]);
   });
 });

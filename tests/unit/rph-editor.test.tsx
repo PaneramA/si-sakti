@@ -3,8 +3,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const actions = vi.hoisted(() => ({ savePlan: vi.fn(), duplicatePlan: vi.fn(), archivePlan: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
-vi.mock("../../app/(protected)/rph/workflow-actions", () => ({ savePlan: actions.savePlan, duplicatePlan: actions.duplicatePlan, archivePlan: actions.archivePlan }));
+const actions = vi.hoisted(() => ({
+  savePlan: vi.fn(),
+  duplicatePlan: vi.fn(),
+  archivePlan: vi.fn(),
+  createObjective: vi.fn(),
+  replace: vi.fn(),
+  refresh: vi.fn(),
+}));
+vi.mock("../../app/(protected)/rph/workflow-actions", () => ({
+  savePlan: actions.savePlan,
+  duplicatePlan: actions.duplicatePlan,
+  archivePlan: actions.archivePlan,
+  createObjective: actions.createObjective,
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: actions.replace, refresh: actions.refresh }) }));
 
 import { RphEditor, type RphEditorProps } from "../../components/rph/rph-editor";
@@ -206,5 +218,132 @@ describe("RPH editor", () => {
       await act(async () => button.click());
       expect(print).toHaveBeenCalledOnce();
     } finally { print.mockRestore(); }
+  });
+
+  it("allows jumping directly to any stage via clickable stage pills and renders letterhead on RphDetail", async () => {
+    await act(async () => root.render(<RphEditor {...props} />));
+    const navButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Tahapan pengisian RPH"] button'),
+    );
+    expect(navButtons).toHaveLength(5);
+    await act(async () => navButtons[4]!.click());
+    expect(container.querySelector("legend")?.textContent).toBe("5. Tinjau & simpan");
+
+    const html = renderToStaticMarkup(
+      <RphDetail
+        letterhead={{
+          schoolName: "TK Ceria",
+          letterheadSubtitle: "YAYASAN CERIA MANDIRI",
+          address: "Jl. Melati No. 12 Bandung",
+          phone: "022-7654321",
+          email: "info@tk-ceria.test",
+          npsn: "20265432",
+          principalName: "Hj. Siti Aminah, S.Pd.",
+          logoFile: { id: "logo-1", originalName: "logo.png" },
+        }}
+        plan={{ ...plan, groupName: "Kelompok B", creatorName: "Bu Ani", objectives: [] }}
+      />,
+    );
+    for (const text of [
+      "TK Ceria",
+      "YAYASAN CERIA MANDIRI",
+      "Jl. Melati No. 12 Bandung",
+      "022-7654321",
+      "NPSN: 20265432",
+      "Hj. Siti Aminah, S.Pd.",
+      "/api/files/logo-1",
+    ]) {
+      expect(html).toContain(text);
+    }
+  });
+
+  it("lets teachers open the objective pop-up modal, apply a preset, create and auto-select the new objective", async () => {
+    actions.createObjective.mockResolvedValue({
+      ok: true,
+      value: {
+        id: "obj-created",
+        element: "NILAI_AGAMA_DAN_BUDI_PEKERTI",
+        code: "NABP-1",
+        title: "Berdoa sebelum dan sesudah melakukan kegiatan",
+        description: "Anak terbiasa melafalkan doa harian dengan sikap tertib dan penuh rasa syukur.",
+      },
+    });
+
+    await act(async () => root.render(<RphEditor {...props} />));
+    await goToStage(2);
+
+    const openBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+      btn.textContent?.includes("Tambah tujuan"),
+    )!;
+    expect(openBtn).toBeDefined();
+    await act(async () => openBtn.click());
+
+    const dialog = container.querySelector<HTMLDivElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    const presetBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+      btn.textContent?.includes("Berdoa sebelum dan sesudah"),
+    )!;
+    await act(async () => presetBtn.click());
+
+    const modalForm = dialog.querySelector<HTMLFormElement>('form[aria-label="Form tambah tujuan pembelajaran"]')!;
+    await act(async () => {
+      modalForm.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    });
+
+    expect(actions.createObjective).toHaveBeenCalledWith({
+      element: "NILAI_AGAMA_DAN_BUDI_PEKERTI",
+      code: "NABP-1",
+      title: "Berdoa sebelum dan sesudah melakukan kegiatan",
+      description: "Anak terbiasa melafalkan doa harian dengan sikap tertib dan penuh rasa syukur.",
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    const newCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"][value="obj-created"]')!;
+    expect(newCheckbox).not.toBeNull();
+    expect(newCheckbox.checked).toBe(true);
+  });
+
+  it("renders timed Google-Form rows in Stage 3 while keeping Media dan bahan as a textarea", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-timed", status: "DRAFT" } });
+    await act(async () => root.render(<RphEditor {...props} />));
+    await goToStage(3);
+
+    expect(container.querySelector("legend")?.textContent).toBe("3. Kegiatan");
+    expect(container.querySelector('textarea[name="opening"]')).toBeNull();
+    expect(container.querySelector('textarea[name="mainActivities"]')).toBeNull();
+    expect(container.querySelector('textarea[name="closing"]')).toBeNull();
+    expect(container.querySelector('textarea[name="materials"]')).not.toBeNull();
+
+    const mainTime = container.querySelector<HTMLSelectElement>('select[aria-label="Jam Kegiatan inti 1"]')!;
+    const mainActivity = container.querySelector<HTMLInputElement>('input[aria-label="Uraian Kegiatan inti 1"]')!;
+    expect(Array.from(mainTime.options, (option) => option.value)).toContain("08:15");
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      mainTime.value = "08:15";
+      mainTime.dispatchEvent(new Event("change", { bubbles: true }));
+      setter.call(mainActivity, "Eksperimen menanam biji");
+      mainActivity.dispatchEvent(new Event("input", { bubbles: true }));
+      mainActivity.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const addButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).filter((btn) =>
+      btn.textContent?.includes("Tambah baris"),
+    );
+    expect(addButtons).toHaveLength(3);
+    await act(async () => addButtons[1]!.click());
+    expect(container.querySelector('input[aria-label="Uraian Kegiatan inti 2"]')).not.toBeNull();
+
+    await clickFormButton("Lanjut");
+    await clickFormButton("Lanjut");
+    await submit("DRAFT");
+    expect(actions.savePlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mainActivities: "08:15 — Eksperimen menanam biji",
+        mainActivityItems: [
+          { time: "08:15", activity: "Eksperimen menanam biji" },
+          { time: "", activity: "" },
+        ],
+      }),
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canAccess } from "../../lib/permissions";
+import { canAccess } from "../../lib/core/permissions";
 
 describe("canAccess", () => {
   it("enforces the NONE, VIEW, and MANAGE permission hierarchy", () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 
 test("Principal creates a Teacher, grants Finance access, and resets the password", async ({
   page,
@@ -18,18 +18,20 @@ test("Principal creates a Teacher, grants Finance access, and resets the passwor
     await page.getByLabel("Kata sandi", { exact: true }).fill("SandiAman123!");
     await page.getByRole("button", { name: "Masuk ke Dashboard" }).click();
     await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByRole("heading", { name: "Dashboard TK Ceria" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /^Dashboard / })).toBeVisible();
     await page.goto("/school/users");
+    await expect(page).toHaveURL(/\/school\/settings\?tab=pengguna$/);
 
     await expect(
-      page.getByRole("heading", { name: "Kelola guru" }),
+      page.getByRole("heading", { name: /Kelola guru/ }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Tambah guru" }).click();
     const createForm = page.getByRole("form", { name: "Tambah guru" });
     await createForm.getByLabel("Nama guru").fill("Ibu Maya");
     await createForm.getByLabel("Email guru").fill(email);
     await createForm.getByLabel("Kata sandi sementara").fill(initialPassword);
     await createForm.getByRole("button", { name: "Simpan guru" }).click();
-    await expect(createForm.getByRole("status")).toContainText("berhasil");
+    await expect(page.getByRole("status").first()).toContainText("berhasil");
 
     const teacherCard = page.getByRole("article").filter({
       has: page.getByText(email, { exact: true }),
@@ -41,15 +43,14 @@ test("Principal creates a Teacher, grants Finance access, and resets the passwor
     await expect(teacherCard.getByRole("status")).toContainText("berhasil");
 
     await teacherCard
-      .locator("summary")
-      .filter({ hasText: "Reset kata sandi guru" })
+      .getByRole("button", { name: "Reset kata sandi guru" })
       .click();
-    const resetForm = teacherCard.getByRole("form", {
+    const resetForm = page.getByRole("form", {
       name: `Reset kata sandi ${email}`,
     });
     await resetForm.getByLabel("Kata sandi baru").fill(replacementPassword);
     await resetForm.getByRole("button", { name: "Reset kata sandi" }).click();
-    await expect(resetForm.getByRole("status")).toContainText("berhasil");
+    await expect(page.getByRole("status").first()).toContainText("berhasil");
 
     const membership = await db.schoolMembership.findFirstOrThrow({
       where: { user: { email }, role: "TEACHER" },

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { recordAudit } from "../../lib/audit";
-import { db } from "../../lib/db";
+import { recordAudit } from "../../lib/core/audit";
+import { db } from "../../lib/core/db";
 
 describe("recordAudit", () => {
   const actorUserIds: string[] = [];

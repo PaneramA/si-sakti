@@ -23,7 +23,12 @@ export async function requireSingleSchoolResetTarget(
   }
 }
 
-export async function replaceControlledCredential(tx: Prisma.TransactionClient, userId: string, passwordHash: string) {
+export async function replaceControlledCredential(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  passwordHash: string,
+  options?: { preserveSessionId?: string | null },
+) {
   // The legacy User mirror and canonical Better Auth credential are always
   // changed in the caller's authorized, audited transaction using one hash.
   await tx.user.update({ where: { id: userId }, data: { passwordHash } });
@@ -32,5 +37,10 @@ export async function replaceControlledCredential(tx: Prisma.TransactionClient, 
     create: { userId, accountId: userId, providerId: "credential", password: passwordHash },
     update: { password: passwordHash },
   });
-  await tx.session.deleteMany({ where: { userId } });
+  await tx.session.deleteMany({
+    where: {
+      userId,
+      ...(options?.preserveSessionId ? { id: { not: options.preserveSessionId } } : {}),
+    },
+  });
 }

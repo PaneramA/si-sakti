@@ -5,14 +5,14 @@ const { findMany, findFirst } = vi.hoisted(() => ({
   findFirst: vi.fn(),
 }));
 
-vi.mock("../../lib/db", () => ({
+vi.mock("../../lib/core/db", () => ({
   db: {
     school: { findMany },
     schoolMembership: { findFirst },
   },
 }));
 
-import { getDashboardModel } from "../../lib/dashboard";
+import { getDashboardModel } from "../../lib/core/dashboard";
 
 describe("getDashboardModel", () => {
   beforeEach(() => {
@@ -54,9 +54,12 @@ describe("getDashboardModel", () => {
     );
   });
 
-  it("keeps Finance out of a teacher dashboard without VIEW access", async () => {
+  it("keeps Finance out of a teacher dashboard without VIEW access and resolves active schoolLogoFileId", async () => {
     findFirst.mockResolvedValue({
-      school: { name: "TK Ceria" },
+      school: {
+        name: "TK Ceria",
+        logoFile: { id: "logo-active", archivedAt: null },
+      },
       permissions: [
         { module: "DASHBOARD", level: "VIEW" },
         { module: "STUDENTS", level: "VIEW" },
@@ -73,6 +76,7 @@ describe("getDashboardModel", () => {
     expect(model).toMatchObject({
       kind: "school",
       schoolName: "TK Ceria",
+      schoolLogoFileId: "logo-active",
       role: "TEACHER",
     });
     expect(model.kind === "school" && model.allowedModules).not.toContain(
@@ -87,5 +91,27 @@ describe("getDashboardModel", () => {
         },
       }),
     );
+  });
+
+  it("returns null schoolLogoFileId when the referenced logo asset is archived", async () => {
+    findFirst.mockResolvedValue({
+      school: {
+        name: "TK Arsip",
+        logoFile: { id: "logo-old", archivedAt: new Date("2026-12-01T00:00:00.000Z") },
+      },
+      permissions: [{ module: "DASHBOARD", level: "VIEW" }],
+    });
+
+    const model = await getDashboardModel({
+      userId: "teacher-2",
+      schoolId: "school-arsip",
+      role: "TEACHER",
+    });
+
+    expect(model).toMatchObject({
+      kind: "school",
+      schoolName: "TK Arsip",
+      schoolLogoFileId: null,
+    });
   });
 });

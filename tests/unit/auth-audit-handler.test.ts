@@ -6,14 +6,14 @@ const { findFirst, create } = vi.hoisted(() => ({
   create: vi.fn(),
 }));
 
-vi.mock("../../lib/db", () => ({
+vi.mock("../../lib/core/db", () => ({
   db: {
     user: { findFirst },
     auditLog: { create },
   },
 }));
 
-import { auditEmailSignInAttempt, withEmailSignInAudit } from "../../lib/auth-audit";
+import { auditEmailSignInAttempt, withEmailSignInAudit } from "../../lib/core/auth-audit";
 
 beforeEach(() => {
   findFirst.mockReset();

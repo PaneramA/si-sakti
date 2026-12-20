@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const actions = vi.hoisted(() => ({ saveLearningGroup: vi.fn(), saveLearningObjective: vi.fn(), saveRphTemplate: vi.fn(), archiveRphTemplate: vi.fn() }));
-vi.mock("../../app/(protected)/rph/actions", () => actions);
+vi.mock("../../app/(protected)/rph/settings-actions", () => actions);
 import { RphSettings } from "../../components/rph/rph-settings";
 
 let container: HTMLDivElement;
@@ -51,12 +51,18 @@ it("prefills all objective fields and submits deactivation against the same id",
 it("prefills template content and submits only checked canonical techniques", async () => {
   await edit("Ubah template");
   const form = container.querySelector<HTMLFormElement>('form[aria-label="Ubah template RPH"]')!;
-  expect(form.querySelector<HTMLTextAreaElement>('[name="mainActivities"]')!.value).toBe("Menanam");
+  expect(form.querySelector<HTMLInputElement>('[name="mainActivitiesActivity"]')!.value).toBe("Menanam");
   const checkbox = form.querySelector<HTMLInputElement>('input[value="Hasil karya"]')!;
   expect(checkbox.checked).toBe(true);
   await act(async () => checkbox.click());
   await submit(form);
-  expect(actions.saveRphTemplate).toHaveBeenCalledWith({ ...template, assessmentTechniques: "Observasi" });
+  expect(actions.saveRphTemplate).toHaveBeenCalledWith({
+    ...template,
+    openingItems: [{ time: "", activity: "Salam" }],
+    mainActivityItems: [{ time: "", activity: "Menanam" }],
+    closingItems: [{ time: "", activity: "Berbagi" }],
+    assessmentTechniques: "Observasi",
+  });
 });
 
 it("archives the selected template and removes it from settings after success", async () => {

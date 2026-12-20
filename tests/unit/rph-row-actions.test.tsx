@@ -4,10 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RphRowActions } from "../../components/rph/rph-row-actions";
 
-const actions = vi.hoisted(() => ({ archivePlan: vi.fn(), refresh: vi.fn() }));
+const actions = vi.hoisted(() => ({ archivePlan: vi.fn() }));
 
 vi.mock("../../app/(protected)/rph/workflow-actions", () => ({ archivePlan: actions.archivePlan }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: actions.refresh }) }));
 
 describe("RPH row actions", () => {
   let container: HTMLDivElement;
@@ -16,7 +15,6 @@ describe("RPH row actions", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     actions.archivePlan.mockReset();
-    actions.refresh.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -27,7 +25,7 @@ describe("RPH row actions", () => {
     container.remove();
   });
 
-  it("requires confirmation before archiving and refreshes after success", async () => {
+  it("requires confirmation before archiving", async () => {
     actions.archivePlan.mockResolvedValue({ ok: true, value: null });
     await act(async () => root.render(<RphRowActions canManage planId="plan-1" status="READY" />));
 
@@ -41,7 +39,6 @@ describe("RPH row actions", () => {
     await act(async () => confirm.click());
 
     expect(actions.archivePlan).toHaveBeenCalledWith({ planId: "plan-1" });
-    expect(actions.refresh).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("RPH berhasil dihapus dari daftar aktif.");
   });
 
@@ -51,7 +48,6 @@ describe("RPH row actions", () => {
     await act(async () => [...container.querySelectorAll("button")].find((item) => item.textContent === "Hapus")!.click());
     await act(async () => [...container.querySelectorAll("button")].find((item) => item.textContent === "Ya, hapus")!.click());
 
-    expect(actions.refresh).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Tidak dapat menghapus RPH.");
     expect(container.textContent).toContain("Hapus RPH ini?");
   });

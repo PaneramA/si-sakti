@@ -4,15 +4,16 @@ const { requireSessionMock } = vi.hoisted(() => ({
   requireSessionMock: vi.fn(),
 }));
 
-vi.mock("../../lib/auth", () => ({ requireSession: requireSessionMock }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 
-import { db } from "../../lib/db";
+import { db } from "../../lib/core/db";
 import {
   getRphAccess,
   getRphEditorData,
   getRphSettingsData,
+  listRphGroups,
   listRphPlans,
-} from "../../lib/rph";
+} from "../../lib/rph/rph";
 
 describe("RPH query isolation", () => {
   const schoolIds: string[] = [];
@@ -200,6 +201,9 @@ describe("RPH query isolation", () => {
     });
     expect(plans.map(({ id }) => id).sort()).toEqual([planAId, otherPlanAId].sort());
     expect(plans.map(({ id }) => id)).not.toContain(planBId);
+
+    const groups = await listRphGroups();
+    expect(groups).toEqual([{ id: groupAId, name: "Kelompok A" }]);
   });
 
   it("applies school-scoped list filters", async () => {
@@ -215,7 +219,12 @@ describe("RPH query isolation", () => {
 
   it("hides other-teacher and foreign-school editor records from a teacher", async () => {
     await expect(getRphEditorData(planAId)).resolves.toMatchObject({
-      plan: { id: planAId },
+      plan: {
+        id: planAId,
+        openingItems: [{ time: "", activity: "Pembuka" }],
+        mainActivityItems: [{ time: "", activity: "Kegiatan inti" }],
+        closingItems: [{ time: "", activity: "Penutup" }],
+      },
       canEditPlan: true,
     });
     await expect(getRphEditorData(otherPlanAId)).rejects.toMatchObject({

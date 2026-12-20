@@ -1,9 +1,18 @@
 import Link from "next/link";
+import { PlusIcon } from "../ui/icons";
+import { CollapsibleFilter, MobileActionBar } from "../ui/mobile-controls";
 import { RphRowActions } from "./rph-row-actions";
 
 export const statusLabels = { DRAFT: "Draf", READY: "Siap digunakan", DONE: "Selesai", ARCHIVED: "Arsip" } as const;
 export type PlanStatus = keyof typeof statusLabels;
 export type RphFilters = { status?: PlanStatus; learningGroupId?: string; from?: Date; to?: Date };
+
+const statusPillClasses: Record<PlanStatus, string> = {
+  DRAFT: "bg-stone-100 text-stone-700 ring-1 ring-stone-200",
+  READY: "bg-teal-50 text-[#0F5C58] ring-1 ring-teal-200/80",
+  DONE: "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/80",
+  ARCHIVED: "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80",
+};
 
 export function parseRphFilters(params: Record<string, string | string[] | undefined>): RphFilters {
   const filters: RphFilters = {};
@@ -24,7 +33,7 @@ export function formatRphDate(value: string) {
 }
 
 type ListPlan = { id: string; date: string; session: string; theme: string; subtheme: string; status: PlanStatus; learningGroup: { id: string; name: string } };
-const fieldClass = "mt-1 min-h-11 w-full rounded-[5px] border border-slate-300 bg-white px-3 py-2";
+const fieldClass = "mt-1 min-h-9 w-full rounded-lg border border-stone-300 bg-[#FAF8F5]/70 px-3 py-1.5 text-sm text-slate-900 outline-none transition focus:border-[#0F5C58] focus:bg-white";
 
 export function RphList({ plans, groups, canManagePlan, canManageSettings, filters = {} }: {
   plans: ListPlan[];
@@ -35,41 +44,100 @@ export function RphList({ plans, groups, canManagePlan, canManageSettings, filte
 }) {
   const filtered = Object.keys(filters).length > 0;
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-8 sm:px-8">
-      <div className="mx-auto max-w-6xl space-y-6">
-        <header className="space-y-3">
-          <Link className="text-sm font-semibold text-blue-700" href="/dashboard">← Beranda</Link>
-          <h1 className="text-3xl font-bold text-slate-900">Rencana Pembelajaran</h1>
-          <p className="text-slate-600">Susun kegiatan bermain, pilih tujuan, dan refleksikan pembelajaran setiap hari.</p>
-          <div className="flex flex-wrap gap-3">
-            {canManagePlan && <Link className="rounded-[5px] bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-3 font-semibold text-white" href="/rph/new">Buat RPH</Link>}
-            {canManageSettings && <Link className="rounded-[5px] border border-blue-200 bg-white px-4 py-3 font-semibold text-blue-700" href="/rph/settings">Pengaturan RPH</Link>}
+    <div className="w-full px-3.5 py-4 sm:px-5 lg:px-6">
+      <div className="w-full space-y-4">
+        <header className="flex flex-wrap items-end justify-between gap-3">
+          <div className="space-y-1">
+            <Link className="text-xs font-semibold text-[#0F5C58] hover:underline" href="/dashboard">← Beranda</Link>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Rencana Pembelajaran</h1>
+            <p className="text-xs text-stone-600 sm:text-sm">Susun kegiatan bermain, pilih tujuan, lampirkan dokumen, dan cetak RPH resmi.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {canManagePlan && (
+              <Link className="hidden min-h-10 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:brightness-105 sm:inline-flex sm:text-sm" href="/rph/new">
+                <PlusIcon className="size-4" />
+                <span>Buat RPH</span>
+              </Link>
+            )}
+            {canManageSettings && (
+              <Link className="inline-flex min-h-10 items-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F5C58] transition hover:bg-teal-50 sm:text-sm" href="/rph/settings">
+                Pengaturan RPH
+              </Link>
+            )}
           </div>
         </header>
-        <section aria-label="Ringkasan status" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {Object.entries(statusLabels).map(([status, label]) => <div className="rounded-[6px] border border-slate-200 bg-white p-4" key={status}><p className="text-sm text-slate-600">{label}</p><p className="mt-1 text-2xl font-bold text-blue-700">{plans.filter((plan) => plan.status === status).length}</p></div>)}
+
+        <section aria-label="Ringkasan status" className="flex snap-x snap-mandatory gap-2.5 overflow-x-auto pb-1 sm:grid sm:grid-cols-4 sm:overflow-visible sm:pb-0">
+          {Object.entries(statusLabels).map(([status, label]) => (
+            <div className="min-w-[8.5rem] shrink-0 snap-start rounded-xl border border-stone-300/90 bg-white p-3 shadow-xs sm:min-w-0" key={status}>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">{label}</p>
+              <p className="mt-0.5 text-lg font-extrabold text-[#0F5C58] tabular-nums">
+                {plans.filter((plan) => plan.status === status).length}
+              </p>
+            </div>
+          ))}
         </section>
-        <form action="/rph" aria-label="Filter RPH" className="grid items-end gap-3 rounded-[6px] border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5" method="get">
-          <label className="text-sm font-medium">Kelompok<select className={fieldClass} defaultValue={filters.learningGroupId ?? ""} name="learningGroupId"><option value="">Semua kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-          <label className="text-sm font-medium">Status<select className={fieldClass} defaultValue={filters.status ?? ""} name="status"><option value="">Semua status</option>{Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}</select></label>
-          <label className="text-sm font-medium">Dari tanggal<input className={fieldClass} defaultValue={filters.from?.toISOString().slice(0, 10)} name="from" type="date" /></label>
-          <label className="text-sm font-medium">Sampai tanggal<input className={fieldClass} defaultValue={filters.to?.toISOString().slice(0, 10)} name="to" type="date" /></label>
-          <div className="flex min-h-11 items-center gap-3"><button className="min-h-11 rounded-[5px] bg-blue-600 px-4 py-2 font-semibold text-white" type="submit">Terapkan</button><Link className="text-sm text-blue-700" href="/rph">Reset</Link></div>
-        </form>
-        <section aria-label="Daftar RPH" className="space-y-3">
-          <p className="text-sm text-slate-500">{plans.length} rencana{filtered ? " sesuai filter" : " tersedia"}. Ringkasan mengikuti daftar ini.</p>
-          {plans.length === 0 ? <div className="rounded-[6px] border border-dashed border-slate-300 bg-white p-6"><h2 className="text-lg font-semibold">{filtered ? "Tidak ada RPH sesuai filter" : "Belum ada RPH"}</h2><p className="mt-2 text-slate-600">{filtered ? "Ubah filter untuk melihat rencana lainnya." : canManageSettings ? "Rencana dari guru sekolah aktif akan tampil di sini." : "Rencana pembelajaran Anda akan tampil di sini."}</p>{canManagePlan && <Link className="mt-4 inline-block font-semibold text-blue-700" href="/rph/new">Buat RPH pertama Anda →</Link>}</div> : <div className="space-y-3 md:space-y-0 md:overflow-hidden md:rounded-[6px] md:border md:border-slate-200">
-            <div aria-hidden="true" className="hidden grid-cols-[1fr_1fr_2fr_1fr_220px] gap-4 bg-blue-50 px-5 py-3 text-sm font-semibold md:grid"><span>Tanggal / sesi</span><span>Kelompok</span><span>Tema / subtema</span><span>Status</span><span>Aksi</span></div>
-            {plans.map((plan) => <article className="relative grid gap-3 rounded-[6px] border border-slate-200 bg-white p-5 md:grid-cols-[1fr_1fr_2fr_1fr_220px] md:items-center md:gap-4 md:rounded-none md:border-0 md:border-t" key={plan.id}>
-              <div><time className="font-medium" dateTime={plan.date}>{formatRphDate(plan.date)}</time><p className="mt-1 text-sm text-slate-500">{plan.session}</p></div>
-              <p className="text-sm font-semibold text-blue-700">{plan.learningGroup.name}</p>
-              <div className="min-w-0 break-words"><h2 className="font-semibold">{plan.theme || "Tanpa tema"}</h2><p className="text-sm text-slate-600">{plan.subtheme || "Subtema belum diisi"}</p></div>
-              <span className="text-sm font-semibold text-slate-700">{statusLabels[plan.status]}</span>
-              <RphRowActions canManage={canManagePlan} planId={plan.id} status={plan.status} />
-            </article>)}
-          </div>}
+
+        <CollapsibleFilter activeCount={Object.keys(filters).length} title="Filter & cari RPH">
+          <form action="/rph" aria-label="Filter RPH" className="grid items-end gap-2.5 rounded-xl border border-stone-300/90 bg-white p-3 shadow-xs sm:grid-cols-2 lg:grid-cols-5" method="get">
+            <label className="text-xs font-semibold text-slate-700">Kelompok<select className={fieldClass} defaultValue={filters.learningGroupId ?? ""} name="learningGroupId"><option value="">Semua kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-700">Status<select className={fieldClass} defaultValue={filters.status ?? ""} name="status"><option value="">Semua status</option>{Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-700">Dari tanggal<input className={fieldClass} defaultValue={filters.from?.toISOString().slice(0, 10)} name="from" type="date" /></label>
+            <label className="text-xs font-semibold text-slate-700">Sampai tanggal<input className={fieldClass} defaultValue={filters.to?.toISOString().slice(0, 10)} name="to" type="date" /></label>
+            <div className="flex min-h-9 items-center gap-2.5"><button className="min-h-9 cursor-pointer rounded-lg bg-[#0F5C58] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0C4B48]" type="submit">Terapkan</button><Link className="text-xs font-semibold text-[#0F5C58] hover:underline" href="/rph">Reset</Link></div>
+          </form>
+        </CollapsibleFilter>
+
+        <section aria-label="Daftar RPH" className="space-y-2.5">
+          <p className="text-xs font-medium text-stone-500">{plans.length} rencana{filtered ? " sesuai filter" : " tersedia"}. Ringkasan mengikuti daftar ini.</p>
+          {plans.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
+              <h2 className="text-base font-bold text-slate-900">{filtered ? "Tidak ada RPH sesuai filter" : "Belum ada RPH"}</h2>
+              <p className="mt-1.5 text-xs text-stone-600 sm:text-sm">{filtered ? "Ubah filter untuk melihat rencana lainnya." : canManageSettings ? "Rencana dari guru sekolah aktif akan tampil di sini." : "Rencana pembelajaran Anda akan tampil di sini."}</p>
+              {canManagePlan && <Link className="mt-3 inline-block text-sm font-semibold text-[#0F5C58] hover:underline" href="/rph/new">Buat RPH pertama Anda →</Link>}
+            </div>
+          ) : (
+            <div className="space-y-2.5 md:grid md:grid-cols-[10.5rem_9rem_minmax(0,1.8fr)_9.5rem_15.5rem] md:space-y-0 md:overflow-hidden md:rounded-xl md:border md:border-stone-300 md:bg-white md:shadow-xs">
+              <div aria-hidden="true" className="hidden border-b border-stone-300 bg-stone-100/90 text-[11px] font-bold uppercase tracking-wider text-stone-700 md:col-span-full md:grid md:grid-cols-subgrid md:divide-x md:divide-stone-300/80">
+                <span className="px-3.5 py-2.5">Tanggal / sesi</span><span className="px-3.5 py-2.5">Kelompok</span><span className="px-3.5 py-2.5">Tema / subtema</span><span className="px-3.5 py-2.5">Status</span><span className="px-3.5 py-2.5">Aksi</span>
+              </div>
+              {plans.map((plan) => (
+                <article className="relative grid gap-2.5 rounded-xl border border-stone-300 bg-white p-3.5 shadow-xs transition even:md:bg-[#FAF8F5]/80 hover:bg-teal-50/25 md:col-span-full md:grid-cols-subgrid md:gap-0 md:divide-x md:divide-stone-200 md:rounded-none md:border-0 md:border-b md:border-stone-200 last:md:border-b-0 md:p-0 md:shadow-none" key={plan.id}>
+                  <div className="md:flex md:flex-col md:justify-center md:px-3.5 md:py-2.5">
+                    <time className="text-sm font-semibold text-slate-900" dateTime={plan.date}>{formatRphDate(plan.date)}</time>
+                    <p className="mt-0.5 text-xs font-medium text-stone-500">{plan.session}</p>
+                  </div>
+                  <p className="text-xs font-bold text-[#0F5C58] md:flex md:items-center md:px-3.5 md:py-2.5 sm:text-sm">{plan.learningGroup.name}</p>
+                  <div className="min-w-0 break-words md:flex md:flex-col md:justify-center md:px-3.5 md:py-2.5">
+                    <h2 className="text-sm font-bold text-slate-900">{plan.theme || "Tanpa tema"}</h2>
+                    <p className="text-xs text-stone-600">{plan.subtheme || "Subtema belum diisi"}</p>
+                  </div>
+                  <div className="md:flex md:items-center md:px-3.5 md:py-2.5">
+                    <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusPillClasses[plan.status]}`}>
+                      {statusLabels[plan.status]}
+                    </span>
+                  </div>
+                  <div className="md:flex md:items-center md:px-3.5 md:py-2.5">
+                    <RphRowActions canManage={canManagePlan} planId={plan.id} status={plan.status} />
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </section>
+
+        {canManagePlan && (
+          <MobileActionBar>
+            <Link
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-4 py-2 text-sm font-semibold text-white shadow-sm"
+              href="/rph/new"
+            >
+              <PlusIcon className="size-4" />
+              <span>Buat RPH</span>
+            </Link>
+          </MobileActionBar>
+        )}
       </div>
-    </main>
+    </div>
   );
 }

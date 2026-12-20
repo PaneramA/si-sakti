@@ -16,6 +16,7 @@ export function LoginForm() {
   const router = useRouter();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,7 +41,11 @@ export function LoginForm() {
       });
 
       if (result.error) {
-        setErrorMessage("Email atau kata sandi tidak sesuai.");
+        setErrorMessage(
+          result.error.status === 429
+            ? "Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi."
+            : "Email atau kata sandi tidak sesuai.",
+        );
         return;
       }
 
@@ -59,48 +64,62 @@ export function LoginForm() {
     <form className="space-y-5" onSubmit={handleSubmit} noValidate>
       <div>
         <label
-          className="mb-2 block text-sm font-semibold text-slate-800"
+          className="mb-1.5 block text-sm font-semibold text-slate-800"
           htmlFor="identifier"
         >
           Email
         </label>
         <input
           autoComplete="username"
-          className="w-full rounded-md border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+          className="min-h-11 w-full rounded-xl border border-stone-300 bg-[#FAF8F5]/60 px-3.5 py-2.5 text-slate-900 outline-none transition placeholder:text-stone-400 focus:border-[#0F5C58] focus:bg-white focus:ring-3 focus:ring-teal-500/15"
           id="identifier"
           name="identifier"
+          placeholder="nama@sekolah.test"
           type="email"
         />
       </div>
 
       <div>
-        <label
-          className="mb-2 block text-sm font-semibold text-slate-800"
-          htmlFor="password"
-        >
-          Kata sandi
-        </label>
+        <div className="mb-1.5 flex items-center justify-between">
+          <label
+            className="block text-sm font-semibold text-slate-800"
+            htmlFor="password"
+          >
+            Kata sandi
+          </label>
+          <button
+            className="text-xs font-semibold text-[#0F5C58] hover:underline"
+            onClick={() => setShowPassword((value) => !value)}
+            type="button"
+          >
+            {showPassword ? "Sembunyikan" : "Tampilkan"}
+          </button>
+        </div>
         <input
           autoComplete="current-password"
-          className="w-full rounded-md border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+          className="min-h-11 w-full rounded-xl border border-stone-300 bg-[#FAF8F5]/60 px-3.5 py-2.5 text-slate-900 outline-none transition placeholder:text-stone-400 focus:border-[#0F5C58] focus:bg-white focus:ring-3 focus:ring-teal-500/15"
           id="password"
           name="password"
-          type="password"
+          placeholder="Masukkan kata sandi"
+          type={showPassword ? "text" : "password"}
         />
       </div>
 
       {errorMessage ? (
-        <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+        <p
+          className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800"
+          role="alert"
+        >
           {errorMessage}
         </p>
       ) : null}
 
       <button
-        className="w-full rounded-md bg-gradient-to-r from-blue-600 to-blue-400 px-4 py-2.5 font-semibold text-white shadow-sm transition hover:from-blue-700 hover:to-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
+        className="min-h-12 w-full cursor-pointer rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-4 py-3 text-sm font-bold text-white shadow-md shadow-teal-900/15 transition hover:brightness-105 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
         disabled={isSubmitting}
         type="submit"
       >
-        {isSubmitting ? "Memproses..." : "Masuk ke Dashboard"}
+        {isSubmitting ? "Memproses…" : "Masuk ke Dashboard"}
       </button>
     </form>
   );

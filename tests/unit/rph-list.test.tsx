@@ -9,12 +9,27 @@ const plans = [{ id: "plan-1", date: "2026-09-16", session: "Pagi", theme: "Ling
 const groups = [{ id: "group-1", name: "Kelompok B" }];
 
 describe("RPH list", () => {
-  it("gives teachers direct edit, print and safe delete actions", () => {
-    const html = renderToStaticMarkup(<RphList plans={plans} groups={groups} canManagePlan canManageSettings={false} />);
-    for (const label of ["Kelompok B", "16 September 2026", "Lingkunganku", "Kebun", "Siap digunakan", "Ubah", "Hapus", "Cetak", "Buat RPH"]) expect(html).toContain(label);
-    expect(html).toContain('href="/rph/plan-1"');
-    expect(html).toContain('href="/rph/plan-1?print=1"');
-    expect(html).not.toMatch(/setujui|persetujuan|approval/i);
+  it("gives teachers Ubah for DRAFT and Lihat for READY, plus print and safe delete actions", () => {
+    const draftHtml = renderToStaticMarkup(
+      <RphList
+        plans={[{ ...plans[0], status: "DRAFT" }]}
+        groups={groups}
+        canManagePlan
+        canManageSettings={false}
+      />,
+    );
+    expect(draftHtml).toContain("Ubah");
+
+    const readyHtml = renderToStaticMarkup(
+      <RphList plans={plans} groups={groups} canManagePlan canManageSettings={false} />,
+    );
+    for (const label of ["Kelompok B", "16 September 2026", "Lingkunganku", "Kebun", "Siap digunakan", "Lihat", "Hapus", "Cetak", "Buat RPH"]) {
+      expect(readyHtml).toContain(label);
+    }
+    expect(readyHtml).not.toContain(">Ubah<");
+    expect(readyHtml).toContain('href="/rph/plan-1"');
+    expect(readyHtml).toContain('href="/rph/plan-1?print=1"');
+    expect(readyHtml).not.toMatch(/setujui|persetujuan|approval/i);
   });
 
   it("gives principals view and settings controls, without teacher mutation controls", () => {

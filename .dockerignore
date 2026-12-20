@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules
+.next
+out
+build
+dist
+
+# Git & local workspace artifacts
+.git
+.gitignore
+.superpowers
+docs
+tests
+playwright.config.ts
+vitest.config.ts
+test-results
+playwright-report
+coverage
+*.tsbuildinfo
+next-env.d.ts
+debug.log
+
+# Environment secrets & runtime storage
+.env
+.env.*
+storage

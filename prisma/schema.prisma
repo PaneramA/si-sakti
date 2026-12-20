@@ -47,6 +47,47 @@ enum RphPlanStatus {
   ARCHIVED
 }
 
+enum StudentStatus {
+  ACTIVE
+  INACTIVE
+  GRADUATED
+}
+
+enum BillStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  TRANSFER
+}
+
+enum CashDirection {
+  IN
+  OUT
+}
+
+enum TransactionStatus {
+  POSTED
+  VOID
+}
+
+enum InventoryCondition {
+  GOOD
+  NEEDS_MAINTENANCE
+  DAMAGED
+}
+
+enum FileScope {
+  RPH_ATTACHMENT
+  FINANCE_RECEIPT_PROOF
+  INVENTORY_PHOTO
+  SCHOOL_LOGO
+}
+
 model User {
   id            String             @id @default(cuid())
   email         String             @unique
@@ -112,31 +153,61 @@ model Verification {
 }
 
 model School {
-  id                 String              @id @default(cuid())
+  id                 String                    @id @default(cuid())
   name               String
-  slug               String              @unique
-  createdAt          DateTime            @default(now())
-  updatedAt          DateTime            @updatedAt
+  slug               String                    @unique
+  letterheadSubtitle String?
+  address            String?
+  phone              String?
+  email              String?
+  npsn               String?
+  principalName      String?
+  logoFileId           String?
+  studentCustomColumns Json                      @default("[]")
+  storageQuotaBytes    BigInt                    @default(1073741824)
+  maxUploadBytes     Int                       @default(10485760)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+  logoFile           FileAsset?                @relation("SchoolLogo", fields: [logoFileId], references: [id], onDelete: SetNull)
   memberships        SchoolMembership[]
   auditLogs          AuditLog[]
-  activeUsers        User[]              @relation("ActiveSchool")
+  activeUsers        User[]                    @relation("ActiveSchool")
   learningGroups     LearningGroup[]
   learningObjectives LearningObjective[]
   rphTemplates       RphTemplate[]
   rphPlans           RphPlan[]
+  academicYears      AcademicYear[]
+  classes            SchoolClass[]
+  students           Student[]
+  studentEnrollments StudentClassEnrollment[]
+  studentBills       StudentBill[]
+  payments           Payment[]
+  receiptRecords     ReceiptRecord[]
+  cashTransactions   CashTransaction[]
+  inventoryItems     InventoryItem[]
+  inventoryLogs      InventoryMaintenanceLog[]
+  files              FileAsset[]
+  rphAttachments     RphAttachment[]
 }
 
 model SchoolMembership {
-  id              String             @id @default(cuid())
-  userId          String
-  schoolId        String
-  role            MembershipRole
-  createdAt       DateTime           @default(now())
-  updatedAt       DateTime           @updatedAt
-  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  school          School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  permissions     ModulePermission[]
-  createdRphPlans RphPlan[]          @relation("RphPlanCreator")
+  id                       String                    @id @default(cuid())
+  userId                   String
+  schoolId                 String
+  role                     MembershipRole
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
+  user                     User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  school                   School                    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  permissions              ModulePermission[]
+  createdRphPlans          RphPlan[]                 @relation("RphPlanCreator")
+  assignedClasses          ClassTeacher[]
+  recordedPayments         Payment[]                 @relation("PaymentRecorder")
+  voidedPayments           Payment[]                 @relation("PaymentVoider")
+  recordedCashTransactions CashTransaction[]         @relation("CashRecorder")
+  voidedCashTransactions   CashTransaction[]         @relation("CashVoider")
+  inventoryLogs            InventoryMaintenanceLog[]
+  uploadedFiles            FileAsset[]
 
   @@unique([userId, schoolId])
   @@unique([schoolId, id])
@@ -172,14 +243,15 @@ model AuditLog {
 }
 
 model LearningGroup {
-  id        String    @id @default(cuid())
+  id        String        @id @default(cuid())
   schoolId  String
   name      String
   ageBand   String
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  school    School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   rphPlans  RphPlan[]
+  classes   SchoolClass[]
 
   @@unique([schoolId, id])
 }
@@ -208,8 +280,11 @@ model RphTemplate {
   theme                String
   subtheme             String
   opening              String
+  openingItems         Json         @default("[]")
   mainActivities       String
+  mainActivityItems    Json         @default("[]")
   closing              String
+  closingItems         Json         @default("[]")
   materials            String
   assessmentFocus      String
   assessmentTechniques String
@@ -235,8 +310,11 @@ model RphPlan {
   subtheme             String
   durationMinutes      Int
   opening              String
+  openingItems         Json         @default("[]")
   mainActivities       String
+  mainActivityItems    Json         @default("[]")
   closing              String
+  closingItems         Json         @default("[]")
   materials            String
   assessmentFocus      String
   assessmentTechniques String
@@ -251,6 +329,7 @@ model RphPlan {
   creatorMembership    SchoolMembership   @relation("RphPlanCreator", fields: [schoolId, creatorMembershipId], references: [schoolId, id], onDelete: Cascade)
   template             RphTemplate?       @relation(fields: [schoolId, templateId], references: [schoolId, id], onDelete: Restrict)
   objectives           RphPlanObjective[]
+  attachments          RphAttachment[]
 
   @@unique([schoolId, learningGroupId, date, session])
   @@unique([schoolId, id])
@@ -270,4 +349,268 @@ model RphPlanObjective {
   @@id([planId, objectiveId])
   @@index([schoolId, planId])
   @@index([objectiveId])
+}
+
+model AcademicYear {
+  id        String        @id @default(cuid())
+  schoolId  String
+  name      String
+  startsAt  DateTime?     @db.Date
+  endsAt    DateTime?     @db.Date
+  isActive  Boolean       @default(false)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  school    School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classes   SchoolClass[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, name])
+  @@index([schoolId, isActive])
+}
+
+model SchoolClass {
+  id              String                   @id @default(cuid())
+  schoolId        String
+  academicYearId  String
+  learningGroupId String?
+  name            String
+  ageBand         String
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  school          School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear    AcademicYear             @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  learningGroup   LearningGroup?           @relation(fields: [schoolId, learningGroupId], references: [schoolId, id], onDelete: Restrict)
+  teachers        ClassTeacher[]
+  enrollments     StudentClassEnrollment[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, name])
+  @@index([schoolId, academicYearId])
+  @@index([learningGroupId])
+}
+
+model ClassTeacher {
+  schoolId    String
+  classId     String
+  membershipId String
+  isHomeroom  Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  schoolClass SchoolClass      @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  membership  SchoolMembership @relation(fields: [schoolId, membershipId], references: [schoolId, id], onDelete: Cascade)
+
+  @@id([classId, membershipId])
+  @@index([schoolId, membershipId])
+}
+
+model Student {
+  id             String                   @id @default(cuid())
+  schoolId       String
+  studentNumber  String
+  name           String
+  birthDate      DateTime?                @db.Date
+  guardianName   String
+  emergencyPhone String
+  customData     Json                     @default("{}")
+  status         StudentStatus            @default(ACTIVE)
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  school         School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  enrollments    StudentClassEnrollment[]
+  bills          StudentBill[]
+  payments       Payment[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, studentNumber])
+  @@index([schoolId, status, name])
+}
+
+model StudentClassEnrollment {
+  id          String      @id @default(cuid())
+  schoolId    String
+  studentId   String
+  classId     String
+  enrolledAt  DateTime    @default(now())
+  active      Boolean     @default(true)
+  school      School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student     Student     @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Cascade)
+  schoolClass SchoolClass @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@unique([studentId, classId])
+  @@index([schoolId, classId, active])
+  @@index([schoolId, studentId, active])
+}
+
+model FileAsset {
+  id                   String            @id @default(cuid())
+  schoolId             String
+  uploaderMembershipId String
+  scope                FileScope
+  originalName         String
+  mimeType             String
+  sizeBytes            Int
+  storageKey           String
+  archivedAt           DateTime?
+  createdAt            DateTime          @default(now())
+  school               School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  uploader             SchoolMembership  @relation(fields: [schoolId, uploaderMembershipId], references: [schoolId, id], onDelete: Restrict)
+  rphAttachments       RphAttachment[]
+  cashTransactions     CashTransaction[]
+  inventoryItems       InventoryItem[]
+  schoolLogos          School[]          @relation("SchoolLogo")
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, storageKey])
+  @@index([schoolId, archivedAt])
+}
+
+model RphAttachment {
+  id        String    @id @default(cuid())
+  schoolId  String
+  planId    String
+  fileId    String
+  createdAt DateTime  @default(now())
+  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  plan      RphPlan   @relation(fields: [schoolId, planId], references: [schoolId, id], onDelete: Cascade)
+  file      FileAsset @relation(fields: [schoolId, fileId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([schoolId, id])
+  @@unique([planId, fileId])
+  @@index([schoolId, planId])
+}
+
+model StudentBill {
+  id          String     @id @default(cuid())
+  schoolId    String
+  studentId   String
+  title       String
+  periodMonth Int
+  periodYear  Int
+  amount      Int
+  paidAmount  Int        @default(0)
+  dueDate     DateTime?  @db.Date
+  status      BillStatus @default(UNPAID)
+  voidReason  String?
+  voidedAt    DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  school      School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student     Student    @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  payments    Payment[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, studentId, periodYear, periodMonth, title])
+  @@index([schoolId, status, periodYear, periodMonth])
+}
+
+model Payment {
+  id                     String            @id @default(cuid())
+  schoolId               String
+  billId                 String
+  studentId              String
+  recordedByMembershipId String
+  amount                 Int
+  paidAt                 DateTime          @db.Date
+  method                 PaymentMethod
+  note                   String            @default("")
+  idempotencyKey         String?
+  status                 TransactionStatus @default(POSTED)
+  voidReason             String?
+  voidedAt               DateTime?
+  voidedByMembershipId   String?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+  school                 School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  bill                   StudentBill       @relation(fields: [schoolId, billId], references: [schoolId, id], onDelete: Restrict)
+  student                Student           @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  recordedBy             SchoolMembership  @relation("PaymentRecorder", fields: [schoolId, recordedByMembershipId], references: [schoolId, id], onDelete: Restrict)
+  voidedBy               SchoolMembership? @relation("PaymentVoider", fields: [schoolId, voidedByMembershipId], references: [schoolId, id], onDelete: Restrict)
+  receipt                ReceiptRecord?
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, idempotencyKey])
+  @@index([schoolId, paidAt])
+  @@index([billId])
+}
+
+model ReceiptRecord {
+  id            String   @id @default(cuid())
+  schoolId      String
+  paymentId     String
+  receiptNumber String
+  issuedAt      DateTime @default(now())
+  createdAt     DateTime @default(now())
+  school        School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  payment       Payment  @relation(fields: [schoolId, paymentId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, paymentId])
+  @@unique([schoolId, receiptNumber])
+}
+
+model CashTransaction {
+  id                     String            @id @default(cuid())
+  schoolId               String
+  recordedByMembershipId String
+  direction              CashDirection
+  category               String
+  amount                 Int
+  occurredAt             DateTime          @db.Date
+  description            String
+  idempotencyKey         String?
+  attachmentFileId       String?
+  status                 TransactionStatus @default(POSTED)
+  voidReason             String?
+  voidedAt               DateTime?
+  voidedByMembershipId   String?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+  school                 School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  recordedBy             SchoolMembership  @relation("CashRecorder", fields: [schoolId, recordedByMembershipId], references: [schoolId, id], onDelete: Restrict)
+  voidedBy               SchoolMembership? @relation("CashVoider", fields: [schoolId, voidedByMembershipId], references: [schoolId, id], onDelete: Restrict)
+  attachmentFile         FileAsset?        @relation(fields: [schoolId, attachmentFileId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, idempotencyKey])
+  @@index([schoolId, occurredAt, direction])
+}
+
+model InventoryItem {
+  id              String                    @id @default(cuid())
+  schoolId        String
+  code            String
+  name            String
+  category        String
+  location        String
+  quantity        Int                       @default(1)
+  acquiredAt      DateTime?                 @db.Date
+  condition       InventoryCondition        @default(GOOD)
+  notes           String                    @default("")
+  photoFileId     String?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  school          School                    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  photoFile       FileAsset?                @relation(fields: [schoolId, photoFileId], references: [schoolId, id], onDelete: Restrict)
+  maintenanceLogs InventoryMaintenanceLog[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, code])
+  @@index([schoolId, condition, category])
+}
+
+model InventoryMaintenanceLog {
+  id                     String             @id @default(cuid())
+  schoolId               String
+  itemId                 String
+  recordedByMembershipId String
+  previousCondition      InventoryCondition
+  newCondition           InventoryCondition
+  note                   String
+  recordedAt             DateTime           @default(now())
+  school                 School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  item                   InventoryItem      @relation(fields: [schoolId, itemId], references: [schoolId, id], onDelete: Cascade)
+  recordedBy             SchoolMembership   @relation(fields: [schoolId, recordedByMembershipId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@index([schoolId, itemId, recordedAt])
 }

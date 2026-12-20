@@ -2,22 +2,86 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
-import type { SaveRphPlanInput } from "../../app/(protected)/rph/actions";
+import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
 import { archivePlan, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
 import { statusLabels, type PlanStatus } from "./rph-list";
-import { assessmentTechniques as techniques, normalizeAssessmentTechniques, parseAssessmentTechniques } from "../../lib/rph-techniques";
+import {
+  formatActivityItemsToText,
+  resolveActivityItems,
+  type RphActivityItem,
+} from "../../lib/rph/activities";
+import {
+  OBJECTIVE_ELEMENT_META,
+  OBJECTIVE_ELEMENT_ORDER,
+  type ObjectiveElementKey,
+  type ObjectiveOption,
+} from "../../lib/rph/objectives";
+import { assessmentTechniques as techniques, normalizeAssessmentTechniques, parseAssessmentTechniques } from "../../lib/rph/techniques";
+import { PlusIcon } from "../ui/icons";
+import { fieldClass, secondaryButtonClass as buttonClass } from "../ui/styles";
+import { RphActivityRows } from "./rph-activity-rows";
+import { RphObjectiveModal } from "./rph-objective-modal";
 
-export type EditorPlan = Omit<SaveRphPlanInput, "status"> & { id: string; status: PlanStatus };
-type Template = Pick<SaveRphPlanInput, "planLabel" | "theme" | "subtheme" | "opening" | "mainActivities" | "closing" | "materials" | "assessmentFocus" | "assessmentTechniques"> & { id: string; name: string };
+export type EditorPlan = Omit<
+  SaveRphPlanInput,
+  | "status"
+  | "opening"
+  | "mainActivities"
+  | "closing"
+  | "openingItems"
+  | "mainActivityItems"
+  | "closingItems"
+> & {
+  id: string;
+  status: PlanStatus;
+  opening: string;
+  openingItems?: RphActivityItem[];
+  mainActivities: string;
+  mainActivityItems?: RphActivityItem[];
+  closing: string;
+  closingItems?: RphActivityItem[];
+};
+type Template = Pick<
+  SaveRphPlanInput,
+  | "planLabel"
+  | "theme"
+  | "subtheme"
+  | "materials"
+  | "assessmentFocus"
+  | "assessmentTechniques"
+> & {
+  id: string;
+  name: string;
+  opening: string;
+  openingItems?: RphActivityItem[];
+  mainActivities: string;
+  mainActivityItems?: RphActivityItem[];
+  closing: string;
+  closingItems?: RphActivityItem[];
+};
+type EditorValues = Omit<
+  SaveRphPlanInput,
+  | "opening"
+  | "mainActivities"
+  | "closing"
+  | "openingItems"
+  | "mainActivityItems"
+  | "closingItems"
+> & {
+  opening: string;
+  openingItems: RphActivityItem[];
+  mainActivities: string;
+  mainActivityItems: RphActivityItem[];
+  closing: string;
+  closingItems: RphActivityItem[];
+};
 export type RphEditorProps = {
   today: string;
   groups: Array<{ id: string; name: string }>;
-  objectives: Array<{ id: string; code: string; title: string }>;
+  objectives: ObjectiveOption[];
   templates: Template[];
   plan?: EditorPlan;
 };
-const fieldClass = "mt-1 block min-h-11 w-full rounded-[5px] border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-500 focus:outline-2 focus:outline-blue-100";
-const buttonClass = "min-h-11 rounded-[5px] border border-blue-200 bg-white px-4 py-2 text-sm font-semibold text-blue-700 disabled:opacity-50";
 const stageLabels = ["Identitas", "Tujuan", "Kegiatan", "Asesmen", "Tinjau & simpan"] as const;
 
 export function RphEditor({ today, groups, objectives, templates, plan }: RphEditorProps) {
@@ -32,11 +96,21 @@ export function RphEditor({ today, groups, objectives, templates, plan }: RphEdi
   const [duplicateSession, setDuplicateSession] = useState(plan?.session ?? "Pagi");
   const [feedback, setFeedback] = useState({ message: "", failed: false });
   const [currentStage, setCurrentStage] = useState(0);
-  const [values, setValues] = useState<SaveRphPlanInput>({
+  const [addedObjectives, setAddedObjectives] = useState<ObjectiveOption[]>([]);
+  const [objectiveModalOpen, setObjectiveModalOpen] = useState(false);
+  const [objectiveSearch, setObjectiveSearch] = useState("");
+  const [objectiveElementFilter, setObjectiveElementFilter] = useState<"ALL" | ObjectiveElementKey>("ALL");
+  const [values, setValues] = useState<EditorValues>({
     learningGroupId: plan?.learningGroupId ?? groups[0]?.id ?? "", date: plan?.date ?? today,
     session: plan?.session ?? "Pagi", planLabel: plan?.planLabel ?? "RPH", templateId: plan?.templateId ?? null,
     theme: plan?.theme ?? "", subtheme: plan?.subtheme ?? "", durationMinutes: plan?.durationMinutes ?? 90,
-    opening: plan?.opening ?? "", mainActivities: plan?.mainActivities ?? "", closing: plan?.closing ?? "", materials: plan?.materials ?? "",
+    opening: plan?.opening ?? "",
+    openingItems: resolveActivityItems(plan?.openingItems, plan?.opening),
+    mainActivities: plan?.mainActivities ?? "",
+    mainActivityItems: resolveActivityItems(plan?.mainActivityItems, plan?.mainActivities),
+    closing: plan?.closing ?? "",
+    closingItems: resolveActivityItems(plan?.closingItems, plan?.closing),
+    materials: plan?.materials ?? "",
     assessmentFocus: plan?.assessmentFocus ?? "", assessmentTechniques: normalizeAssessmentTechniques(plan?.assessmentTechniques ?? ""),
     objectiveIds: plan?.objectiveIds ?? [], status: "DRAFT",
     reflectionSuccess: plan?.reflectionSuccess ?? "", reflectionResponse: plan?.reflectionResponse ?? "", reflectionFollowUp: plan?.reflectionFollowUp ?? "",
@@ -70,80 +144,428 @@ export function RphEditor({ today, groups, objectives, templates, plan }: RphEdi
 
   function applyTemplate(templateId: string) {
     const template = templates.find((item) => item.id === templateId);
-    setValues((current) => template ? {
-      ...current, templateId: template.id, theme: template.theme, subtheme: template.subtheme,
-      opening: template.opening, mainActivities: template.mainActivities, closing: template.closing,
-      materials: template.materials, assessmentFocus: template.assessmentFocus, assessmentTechniques: normalizeAssessmentTechniques(template.assessmentTechniques),
-    } : { ...current, templateId: null });
+    setValues((current) => {
+      if (!template) return { ...current, templateId: null };
+      const openingItems = resolveActivityItems(template.openingItems, template.opening);
+      const mainActivityItems = resolveActivityItems(template.mainActivityItems, template.mainActivities);
+      const closingItems = resolveActivityItems(template.closingItems, template.closing);
+      return {
+        ...current,
+        templateId: template.id,
+        theme: template.theme,
+        subtheme: template.subtheme,
+        openingItems,
+        opening: formatActivityItemsToText(openingItems),
+        mainActivityItems,
+        mainActivities: formatActivityItemsToText(mainActivityItems),
+        closingItems,
+        closing: formatActivityItemsToText(closingItems),
+        materials: template.materials,
+        assessmentFocus: template.assessmentFocus,
+        assessmentTechniques: normalizeAssessmentTechniques(template.assessmentTechniques),
+      };
+    });
   }
 
   function textField(name: "theme" | "subtheme" | "session", label: string, maxLength = 160) {
-    return <label className="block text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<input className={fieldClass} id={`${id}-${name}`} maxLength={maxLength} name={name} onChange={(event) => setValues({ ...values, [name]: event.target.value })} required={name === "session"} value={values[name]} /></label>;
+    return <label className="block text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<input className={fieldClass} id={`${id}-${name}`} list={name === "session" ? `${id}-session-list` : undefined} maxLength={maxLength} name={name} onChange={(event) => setValues({ ...values, [name]: event.target.value })} required={name === "session"} value={values[name]} /></label>;
   }
-  function textarea(name: "opening" | "mainActivities" | "closing" | "materials" | "assessmentFocus" | "reflectionSuccess" | "reflectionResponse" | "reflectionFollowUp", label: string) {
+  function textarea(name: "materials" | "assessmentFocus" | "reflectionSuccess" | "reflectionResponse" | "reflectionFollowUp", label: string) {
     return <label className="block text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<textarea className={fieldClass} id={`${id}-${name}`} maxLength={12000} name={name} onChange={(event) => setValues({ ...values, [name]: event.target.value })} rows={3} value={values[name] ?? ""} /></label>;
   }
+  const availableObjectives: ObjectiveOption[] = [
+    ...objectives,
+    ...addedObjectives.filter(
+      (added) => !objectives.some((existing) => existing.id === added.id),
+    ),
+  ];
+  const normalizedSearch = objectiveSearch.trim().toLowerCase();
+  const filteredObjectives = availableObjectives.filter((objective) => {
+    if (
+      objectiveElementFilter !== "ALL" &&
+      objective.element &&
+      objective.element !== objectiveElementFilter
+    ) {
+      return false;
+    }
+    if (!normalizedSearch) return true;
+    return (
+      objective.code.toLowerCase().includes(normalizedSearch) ||
+      objective.title.toLowerCase().includes(normalizedSearch) ||
+      (objective.description ?? "").toLowerCase().includes(normalizedSearch)
+    );
+  });
+
   const selected = values.objectiveIds ?? [];
+  const hasObjective = selected.some((objectiveId) => availableObjectives.some((objective) => objective.id === objectiveId));
+  const hasMainActivities = Boolean(
+    (values.mainActivityItems ?? []).some((item) => item.activity.trim()) ||
+      values.mainActivities?.trim(),
+  );
+  const hasAssessmentFocus = Boolean(values.assessmentFocus.trim());
   const selectedTechniques = parseAssessmentTechniques(values.assessmentTechniques).selected;
   const reflectionBlank = !values.reflectionSuccess?.trim() && !values.reflectionResponse?.trim() && !values.reflectionFollowUp?.trim();
-  const ready = selected.some((objectiveId) => objectives.some((objective) => objective.id === objectiveId)) && Boolean(values.mainActivities.trim()) && Boolean(values.assessmentFocus.trim());
+  const ready = hasObjective && hasMainActivities && hasAssessmentFocus;
 
-  return <section aria-label="Editor RPH" className="space-y-5" data-print-hidden>
-    <div className="rounded-[6px] border border-blue-100 bg-blue-50 p-4"><h2 className="text-xl font-semibold">{savedId ? "Ubah rencana pembelajaran" : "RPH baru"}</h2><p className="mt-1 text-sm text-slate-600">Status: {statusLabels[status]}. Perubahan disimpan ketika Anda menekan tombol simpan.</p></div>
-    <nav aria-label="Tahapan pengisian RPH" className="overflow-x-auto rounded-[6px] border border-blue-100 bg-white p-3">
-      <ol className="flex min-w-max items-center gap-2">
-        {stageLabels.map((label, index) => {
-          const active = index === currentStage;
-          const completed = index < currentStage;
-          return <li aria-current={active ? "step" : undefined} className={`flex items-center gap-2 rounded-[5px] border px-3 py-2 text-sm font-semibold ${active ? "border-blue-600 bg-gradient-to-r from-blue-600 to-sky-500 text-white" : completed ? "border-blue-200 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-500"}`} key={label}>
-            <span aria-hidden="true" className={`grid size-6 place-items-center rounded-[4px] text-xs ${active ? "bg-white/20" : completed ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"}`}>{completed ? "✓" : index + 1}</span>
-            <span>{label}</span>
-          </li>;
-        })}
-      </ol>
-    </nav>
-    <form aria-label="Rencana pembelajaran" className="space-y-5" onSubmit={submit}>
-      {currentStage === 0 && <Step title="1. Identitas" disabled={pending}>
-        <label className="block text-sm font-medium">Template kegiatan<select className={fieldClass} name="templateId" onChange={(event) => applyTemplate(event.target.value)} value={values.templateId ?? ""}><option value="">Tanpa template</option>{values.templateId && !templates.some((template) => template.id === values.templateId) && <option disabled value={values.templateId}>Template asal (diarsipkan)</option>}{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select><span className="mt-1 block text-xs text-slate-500">Mengisi ulang tema, kegiatan, dan asesmen. Identitas serta tujuan tetap.</span></label>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-medium">Kelompok<select className={fieldClass} name="learningGroupId" onChange={(event) => setValues({ ...values, learningGroupId: event.target.value })} required value={values.learningGroupId}><option value="">Pilih kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-          <label className="text-sm font-medium">Tanggal<input className={fieldClass} name="date" onChange={(event) => setValues({ ...values, date: event.target.value })} required type="date" value={values.date} /></label>
-          {textField("session", "Sesi", 40)}
-          <label className="text-sm font-medium">Label dokumen<select className={fieldClass} name="planLabel" onChange={(event) => setValues({ ...values, planLabel: event.target.value as SaveRphPlanInput["planLabel"] })} value={values.planLabel}><option value="RPH">RPH</option><option value="RPPH">RPPH</option><option value="MODUL_AJAR">Modul Ajar</option></select></label>
-          {textField("theme", "Tema")}{textField("subtheme", "Subtema")}
-          <label className="text-sm font-medium">Durasi (menit)<input className={fieldClass} max={1440} min={1} name="durationMinutes" onChange={(event) => setValues({ ...values, durationMinutes: event.target.value === "" ? 0 : Number(event.target.value) })} required type="number" value={values.durationMinutes || ""} /></label>
+  function selectObjectiveId(objectiveId: string) {
+    setValues((current) => {
+      const currentIds = current.objectiveIds ?? [];
+      if (currentIds.includes(objectiveId)) return current;
+      return { ...current, objectiveIds: [...currentIds, objectiveId] };
+    });
+  }
+
+  const stageCompletion = [
+    Boolean(values.learningGroupId && values.date),
+    hasObjective,
+    hasMainActivities,
+    hasAssessmentFocus,
+    ready,
+  ];
+
+  return <section aria-label="Editor RPH" className="space-y-3.5" data-print-hidden>
+    <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200/80 bg-[#FAF8F5]/70 px-4 py-3 sm:px-5">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+            {savedId ? "Edit RPH" : "RPH baru"}
+          </h2>
+          <p className="text-xs text-stone-500">
+            Langkah {currentStage + 1} dari {stageLabels.length} · klik tab untuk pindah bagian.
+          </p>
         </div>
-        {groups.length === 0 && <p className="text-sm text-amber-800">Minta kepala sekolah menambahkan kelompok sebelum menyimpan RPH.</p>}
-      </Step>}
-      {currentStage === 1 && <Step title="2. Tujuan" disabled={pending}>
-        <p className="text-sm text-slate-600">Pilih setidaknya satu tujuan aktif untuk rencana siap digunakan.</p>
-        {objectives.length === 0 && <p className="text-sm text-amber-800">Belum ada tujuan aktif. Minta kepala sekolah menambahkan tujuan; Anda tetap dapat menyimpan draf.</p>}
-        {objectives.map((objective) => <label className="flex min-h-11 items-start gap-3 rounded-[5px] border border-slate-200 p-3 text-sm" key={objective.id}><input checked={selected.includes(objective.id)} className="mt-0.5 size-5 shrink-0" name="objectiveIds" onChange={(event) => setValues({ ...values, objectiveIds: event.target.checked ? [...selected, objective.id] : selected.filter((value) => value !== objective.id) })} type="checkbox" value={objective.id} /><span><span className="font-semibold text-blue-700">{objective.code}</span> · {objective.title}</span></label>)}
-        {selected.some((objectiveId) => !objectives.some((objective) => objective.id === objectiveId)) && <p className="text-sm text-amber-800">Tujuan nonaktif yang tersimpan tetap dipertahankan. Pilih tujuan aktif untuk menandai siap.</p>}
-      </Step>}
-      {currentStage === 2 && <Step title="3. Kegiatan" disabled={pending}>{textarea("opening", "Kegiatan pembuka")}{textarea("mainActivities", "Kegiatan inti")}{textarea("closing", "Kegiatan penutup")}{textarea("materials", "Media dan bahan")}</Step>}
-      {currentStage === 3 && <Step title="4. Asesmen" disabled={pending}>{textarea("assessmentFocus", "Fokus asesmen")}<p className="text-sm font-semibold">Teknik asesmen</p><div className="grid gap-2 sm:grid-cols-2">{techniques.map((technique) => <label className="flex min-h-11 items-center gap-3 text-sm" key={technique}><input checked={selectedTechniques.includes(technique)} className="size-5" name="assessmentTechniques" onChange={(event) => setValues({ ...values, assessmentTechniques: (event.target.checked ? [...selectedTechniques, technique] : selectedTechniques.filter((value) => value !== technique)).join(", ") })} type="checkbox" value={technique} />{technique}</label>)}</div></Step>}
-      {currentStage === 4 && <Step title="5. Tinjau & simpan" disabled={pending}>
-        <p className="text-sm text-slate-700">{ready ? "Tujuan, kegiatan inti, dan fokus asesmen sudah terisi." : "Lengkapi tujuan aktif, kegiatan inti, dan fokus asesmen sebelum menandai siap. Draf boleh belum lengkap."}</p>
-        <ul className="list-inside list-disc space-y-1 text-sm text-slate-600"><li>{selected.length} tujuan dipilih</li><li>Kegiatan inti: {values.mainActivities.trim() ? "Terisi" : "Belum diisi"}</li><li>Fokus asesmen: {values.assessmentFocus.trim() ? "Terisi" : "Belum diisi"}</li></ul>
-        {(status === "READY" || status === "DONE") && <div className="space-y-4 border-t border-slate-200 pt-4"><h3 className="font-semibold">Refleksi pembelajaran</h3>{textarea("reflectionSuccess", "Yang berjalan baik")}{textarea("reflectionResponse", "Respons anak")}{textarea("reflectionFollowUp", "Tindak lanjut")}{reflectionBlank && <p className="text-sm text-amber-800">Refleksi belum diisi. Anda tetap dapat menyelesaikan RPH dan melengkapinya nanti.</p>}</div>}
-        <div className="flex flex-wrap gap-3">
-          {status === "DRAFT" && <><button className={buttonClass} name="status" type="submit" value="DRAFT">Simpan draf</button><button className={`${buttonClass} border-transparent bg-gradient-to-r from-blue-600 to-sky-500 text-white`} name="status" type="submit" value="READY">Tandai siap digunakan</button></>}
-          {status === "READY" && <><button className={buttonClass} name="status" type="submit" value="READY">Simpan perubahan</button><button className={`${buttonClass} border-transparent bg-gradient-to-r from-blue-600 to-sky-500 text-white`} name="status" type="submit" value="DONE">Tandai selesai</button></>}
-          {status === "DONE" && <button className={buttonClass} name="status" type="submit" value="DONE">Simpan refleksi</button>}
-        </div>
-      </Step>}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-slate-200 bg-white p-4">
-        <button className={buttonClass} disabled={pending || currentStage === 0} onClick={() => setCurrentStage((stage) => Math.max(0, stage - 1))} type="button">Kembali</button>
-        {currentStage < stageLabels.length - 1 && <button className={`${buttonClass} border-transparent bg-gradient-to-r from-blue-600 to-sky-500 text-white`} disabled={pending} onClick={() => setCurrentStage((stage) => Math.min(stageLabels.length - 1, stage + 1))} type="button">Lanjut</button>}
+        <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#0F5C58] ring-1 ring-teal-200">
+          {statusLabels[status]}
+        </span>
       </div>
-    </form>
-    {savedId && <div className="space-y-4 rounded-[6px] border border-slate-200 bg-white p-5"><h3 className="font-semibold">Kelola rencana tersimpan</h3><p className="text-sm text-slate-600">Duplikasi memakai isi terakhir yang disimpan.</p><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Tanggal duplikasi<input className={fieldClass} disabled={pending} onChange={(event) => setDuplicateDate(event.target.value)} type="date" value={duplicateDate} /></label><label className="text-sm font-medium">Sesi duplikasi<input className={fieldClass} disabled={pending} maxLength={40} onChange={(event) => setDuplicateSession(event.target.value)} value={duplicateSession} /></label></div><div className="flex flex-wrap gap-3"><button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await duplicatePlan({ planId: savedId, date: duplicateDate, session: duplicateSession }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } router.replace(`/rph/${encodeURIComponent(result.value.id)}`); router.refresh(); })} type="button">Duplikasi RPH</button>{status !== "ARCHIVED" && <button className={buttonClass} disabled={pending} onClick={() => setConfirmation(true)} type="button">Arsipkan RPH</button>}</div>{confirmation && <div aria-label="Konfirmasi arsip" className="space-y-3 rounded-[5px] border border-amber-200 bg-amber-50 p-4" role="group"><p>Arsipkan RPH ini? Rencana tetap dapat dilihat dan dicetak.</p><div className="flex flex-wrap gap-3"><button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await archivePlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } setStatus("ARCHIVED"); setConfirmation(false); setFeedback({ message: "RPH berhasil diarsipkan.", failed: false }); router.refresh(); })} type="button">Ya, arsipkan</button><button className={buttonClass} disabled={pending} onClick={() => setConfirmation(false)} type="button">Batal</button></div></div>}</div>}
-    {pending && <p aria-live="polite" className="text-sm text-blue-700">Menyimpan…</p>}
-    {feedback.message && <p className={`rounded-[5px] border p-4 text-sm ${feedback.failed ? "border-red-200 bg-red-50 text-red-800" : "border-blue-200 bg-blue-50 text-blue-800"}`} role={feedback.failed ? "alert" : "status"}>{feedback.message}</p>}
+
+      <nav aria-label="Tahapan pengisian RPH" className="overflow-x-auto border-b border-stone-200/80 px-4 py-2.5 sm:px-5">
+        <ol className="flex min-w-max items-center gap-1.5">
+          {stageLabels.map((label, index) => {
+            const active = index === currentStage;
+            const done = stageCompletion[index];
+            return (
+              <li aria-current={active ? "step" : undefined} key={label}>
+                <button
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? "bg-[#0F5C58] text-white shadow-2xs"
+                      : done
+                        ? "bg-teal-50/80 text-[#0F5C58] hover:bg-teal-100/70"
+                        : "text-stone-600 hover:bg-stone-100"
+                  }`}
+                  onClick={() => setCurrentStage(index)}
+                  type="button"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`grid size-4 place-items-center rounded-full text-[10px] ${
+                      active
+                        ? "bg-white/20 text-white"
+                        : done
+                          ? "bg-emerald-600 text-white"
+                          : "bg-stone-200 text-stone-600"
+                    }`}
+                  >
+                    {done && !active ? "✓" : index + 1}
+                  </span>
+                  <span>{label}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      <datalist id={`${id}-session-list`}>
+        <option value="Pagi" />
+        <option value="Siang" />
+        <option value="Full Day" />
+      </datalist>
+
+      <form aria-label="Rencana pembelajaran" className="p-4 sm:p-5" onSubmit={submit}>
+        {currentStage === 0 && <Step title="1. Identitas" disabled={pending}>
+          <label className="block text-sm font-medium">Template kegiatan<select className={fieldClass} name="templateId" onChange={(event) => applyTemplate(event.target.value)} value={values.templateId ?? ""}><option value="">Tanpa template</option>{values.templateId && !templates.some((template) => template.id === values.templateId) && <option disabled value={values.templateId}>Template asal (diarsipkan)</option>}{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select><span className="mt-1 block text-xs text-slate-500">Opsional: isi otomatis tema, kegiatan, dan asesmen.</span></label>
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <label className="text-sm font-medium">Kelompok<select className={fieldClass} name="learningGroupId" onChange={(event) => setValues({ ...values, learningGroupId: event.target.value })} required value={values.learningGroupId}><option value="">Pilih kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+            <label className="text-sm font-medium">Tanggal<input className={fieldClass} name="date" onChange={(event) => setValues({ ...values, date: event.target.value })} required type="date" value={values.date} /></label>
+            {textField("session", "Sesi", 40)}
+            <label className="text-sm font-medium">Label dokumen<select className={fieldClass} name="planLabel" onChange={(event) => setValues({ ...values, planLabel: event.target.value as SaveRphPlanInput["planLabel"] })} value={values.planLabel}><option value="RPH">RPH</option><option value="RPPH">RPPH</option><option value="MODUL_AJAR">Modul Ajar</option></select></label>
+            {textField("theme", "Tema")}{textField("subtheme", "Subtema")}
+            <label className="text-sm font-medium">Durasi (menit)<input className={fieldClass} max={1440} min={1} name="durationMinutes" onChange={(event) => setValues({ ...values, durationMinutes: event.target.value === "" ? 0 : Number(event.target.value) })} required type="number" value={values.durationMinutes || ""} /></label>
+          </div>
+          {groups.length === 0 && <p className="text-sm text-amber-800">Minta kepala sekolah menambahkan kelompok sebelum menyimpan RPH.</p>}
+        </Step>}
+        {currentStage === 1 && <Step title="2. Tujuan" disabled={pending}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600 sm:text-sm">
+              Pilih setidaknya satu tujuan aktif ({selected.length} dipilih).
+            </p>
+            <button
+              className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#0F5C58] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5C58] transition hover:bg-teal-50"
+              onClick={() => setObjectiveModalOpen(true)}
+              type="button"
+            >
+              <PlusIcon className="size-3.5" />
+              <span>Tambah tujuan</span>
+            </button>
+          </div>
+
+          {availableObjectives.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-stone-200/80 bg-[#FAF8F5]/60 p-2.5">
+              <input
+                aria-label="Cari tujuan pembelajaran"
+                className="min-h-9 w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none transition placeholder:text-stone-400 focus:border-[#0F5C58] sm:text-sm"
+                onChange={(event) => setObjectiveSearch(event.target.value)}
+                placeholder="Cari kode atau kalimat tujuan…"
+                type="search"
+                value={objectiveSearch}
+              />
+              {availableObjectives.some((item) => Boolean(item.element)) && (
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                      objectiveElementFilter === "ALL"
+                        ? "bg-[#0F5C58] text-white"
+                        : "border border-stone-200 bg-white text-stone-600 hover:border-teal-300"
+                    }`}
+                    onClick={() => setObjectiveElementFilter("ALL")}
+                    type="button"
+                  >
+                    Semua elemen
+                  </button>
+                  {OBJECTIVE_ELEMENT_ORDER.map((key) => (
+                    <button
+                      key={key}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        objectiveElementFilter === key
+                          ? "bg-[#0F5C58] text-white"
+                          : "border border-stone-200 bg-white text-stone-600 hover:border-teal-300"
+                      }`}
+                      onClick={() => setObjectiveElementFilter(key)}
+                      type="button"
+                    >
+                      {OBJECTIVE_ELEMENT_META[key].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {availableObjectives.length === 0 && (
+            <p className="text-sm text-amber-800">
+              Belum ada tujuan aktif. Klik <strong>Tambah tujuan</strong> untuk membuat tujuan pertama, atau simpan draf terlebih dahulu.
+            </p>
+          )}
+          {availableObjectives.length > 0 && filteredObjectives.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-stone-300 bg-white p-3 text-xs text-stone-600">
+              <span>Tidak ada tujuan yang cocok dengan pencarian Anda.</span>
+              <button
+                className="cursor-pointer font-semibold text-[#0F5C58] hover:underline"
+                onClick={() => setObjectiveModalOpen(true)}
+                type="button"
+              >
+                + Buat sebagai tujuan baru
+              </button>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {filteredObjectives.map((objective) => {
+              const meta = objective.element ? OBJECTIVE_ELEMENT_META[objective.element] : null;
+              return (
+                <label
+                  className="flex min-h-10 cursor-pointer items-start gap-3 rounded-xl border border-stone-200 p-3 text-sm transition hover:bg-[#FAF8F5]/60"
+                  key={objective.id}
+                >
+                  <input
+                    checked={selected.includes(objective.id)}
+                    className="mt-0.5 size-4 shrink-0 accent-[#0F5C58]"
+                    name="objectiveIds"
+                    onChange={(event) =>
+                      setValues({
+                        ...values,
+                        objectiveIds: event.target.checked
+                          ? [...selected, objective.id]
+                          : selected.filter((value) => value !== objective.id),
+                      })
+                    }
+                    type="checkbox"
+                    value={objective.id}
+                  />
+                  <span className="min-w-0 space-y-0.5">
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {meta && (
+                        <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}>
+                          {meta.shortLabel}
+                        </span>
+                      )}
+                      <span className="font-semibold text-[#0F5C58]">{objective.code}</span>
+                      <span className="text-slate-800">· {objective.title}</span>
+                    </span>
+                    {objective.description && (
+                      <span className="block text-xs text-stone-500">{objective.description}</span>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          {selected.some((objectiveId) => !availableObjectives.some((objective) => objective.id === objectiveId)) && <p className="text-sm text-amber-800">Tujuan nonaktif yang tersimpan tetap dipertahankan. Pilih tujuan aktif untuk menandai siap.</p>}
+        </Step>}
+        {currentStage === 2 && (
+          <Step title="3. Kegiatan" disabled={pending}>
+            <div className="space-y-4">
+              <RphActivityRows
+                disabled={pending}
+                items={values.openingItems ?? []}
+                label="Kegiatan pembuka"
+                namePrefix="opening"
+                onChange={(items) =>
+                  setValues((current) => ({
+                    ...current,
+                    openingItems: items,
+                    opening: formatActivityItemsToText(items),
+                  }))
+                }
+                subtitle="Penyambutan, doa pembuka, atau apersepsi."
+                tone="amber"
+              />
+              <RphActivityRows
+                disabled={pending}
+                items={values.mainActivityItems ?? []}
+                label="Kegiatan inti"
+                namePrefix="mainActivities"
+                onChange={(items) =>
+                  setValues((current) => ({
+                    ...current,
+                    mainActivityItems: items,
+                    mainActivities: formatActivityItemsToText(items),
+                  }))
+                }
+                subtitle="Rangkaian aktivitas belajar utama (wajib diisi untuk status siap digunakan)."
+                tone="teal"
+              />
+              <RphActivityRows
+                disabled={pending}
+                items={values.closingItems ?? []}
+                label="Kegiatan penutup"
+                namePrefix="closing"
+                onChange={(items) =>
+                  setValues((current) => ({
+                    ...current,
+                    closingItems: items,
+                    closing: formatActivityItemsToText(items),
+                  }))
+                }
+                subtitle="Refleksi, doa penutup, dan pesan pulang."
+                tone="slate"
+              />
+              <div className="space-y-2.5 rounded-2xl border border-stone-200/95 border-l-4 border-l-stone-400 bg-[#FAF8F5]/80 p-3.5 shadow-2xs sm:p-4">
+                <label className="block" htmlFor={`${id}-materials`}>
+                  <span className="block text-sm font-bold text-slate-900">
+                    Media dan bahan
+                  </span>
+                  <span className="mt-0.5 block text-xs text-stone-500">
+                    Alat peraga, bahan main, atau sumber belajar yang disiapkan.
+                  </span>
+                  <textarea
+                    className="mt-2.5 block min-h-24 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-2xs outline-none transition focus:border-[#0F5C58] focus:ring-3 focus:ring-teal-500/15"
+                    id={`${id}-materials`}
+                    maxLength={12000}
+                    name="materials"
+                    onChange={(event) =>
+                      setValues({ ...values, materials: event.target.value })
+                    }
+                    placeholder="Contoh: Bibit tomat, pot kecil, tanah, sekop anak, dan alat siram."
+                    rows={3}
+                    value={values.materials ?? ""}
+                  />
+                </label>
+              </div>
+            </div>
+          </Step>
+        )}
+        {currentStage === 3 && <Step title="4. Asesmen" disabled={pending}>{textarea("assessmentFocus", "Fokus asesmen")}<p className="text-sm font-semibold">Teknik asesmen</p><div className="grid gap-2 sm:grid-cols-2">{techniques.map((technique) => <label className="flex min-h-10 items-center gap-2.5 text-sm" key={technique}><input checked={selectedTechniques.includes(technique)} className="size-4 accent-[#0F5C58]" name="assessmentTechniques" onChange={(event) => setValues({ ...values, assessmentTechniques: (event.target.checked ? [...selectedTechniques, technique] : selectedTechniques.filter((value) => value !== technique)).join(", ") })} type="checkbox" value={technique} />{technique}</label>)}</div></Step>}
+        {currentStage === 4 && <Step title="5. Tinjau & simpan" disabled={pending}>
+          <p className="text-sm text-slate-700">{ready ? "Semua komponen inti sudah lengkap dan siap disimpan." : "Lengkapi tujuan aktif, kegiatan inti, dan fokus asesmen sebelum menandai siap. Draf boleh belum lengkap."}</p>
+          <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 sm:text-sm"><li>{selected.length} tujuan dipilih</li><li>Kegiatan inti: {hasMainActivities ? "Terisi" : "Belum diisi"}</li><li>Fokus asesmen: {values.assessmentFocus.trim() ? "Terisi" : "Belum diisi"}</li></ul>
+          {(status === "READY" || status === "DONE") && <div className="space-y-3 border-t border-stone-200 pt-3.5"><h3 className="text-sm font-semibold text-slate-900">Refleksi pembelajaran</h3>{textarea("reflectionSuccess", "Yang berjalan baik")}{textarea("reflectionResponse", "Respons anak")}{textarea("reflectionFollowUp", "Tindak lanjut")}{reflectionBlank && <p className="text-xs text-amber-800 sm:text-sm">Refleksi belum diisi. Anda tetap dapat menyelesaikan RPH dan melengkapinya nanti.</p>}</div>}
+          <div className="flex flex-wrap gap-2.5 pt-1">
+            {status === "DRAFT" && <><button className={buttonClass} name="status" type="submit" value="DRAFT">Simpan draf</button><button className={`${buttonClass} border-transparent bg-gradient-to-r from-[#0F5C58] to-[#17857E] text-white hover:brightness-105`} name="status" type="submit" value="READY">Tandai siap digunakan</button></>}
+            {status === "READY" && <><button className={buttonClass} name="status" type="submit" value="READY">Simpan perubahan</button><button className={`${buttonClass} border-transparent bg-gradient-to-r from-[#0F5C58] to-[#17857E] text-white hover:brightness-105`} name="status" type="submit" value="DONE">Tandai selesai</button></>}
+            {status === "DONE" && <button className={buttonClass} name="status" type="submit" value="DONE">Simpan refleksi</button>}
+          </div>
+        </Step>}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-stone-200/80 pt-4">
+          <button className={buttonClass} disabled={pending || currentStage === 0} onClick={() => setCurrentStage((stage) => Math.max(0, stage - 1))} type="button">Kembali</button>
+          {currentStage < stageLabels.length - 1 && <button className={`${buttonClass} border-transparent bg-gradient-to-r from-[#0F5C58] to-[#17857E] text-white hover:brightness-105`} disabled={pending} onClick={() => setCurrentStage((stage) => Math.min(stageLabels.length - 1, stage + 1))} type="button">Lanjut</button>}
+        </div>
+      </form>
+    </div>
+
+    {savedId && (
+      <details className="group rounded-2xl border border-stone-200/90 bg-white shadow-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-slate-800 hover:bg-stone-50/70 sm:text-sm">
+          <span>Opsi lanjutan (Duplikasi &amp; Arsip)</span>
+          <span className="text-xs font-medium text-[#0F5C58] group-open:hidden">Buka</span>
+          <span className="hidden text-xs font-medium text-stone-500 group-open:inline">Tutup</span>
+        </summary>
+        <div className="space-y-3 border-t border-stone-200/80 p-4">
+          <p className="text-xs text-stone-600">Duplikasi memakai isi terakhir yang disimpan.</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-medium sm:text-sm">Tanggal duplikasi<input className={fieldClass} disabled={pending} onChange={(event) => setDuplicateDate(event.target.value)} type="date" value={duplicateDate} /></label>
+            <label className="text-xs font-medium sm:text-sm">Sesi duplikasi<input className={fieldClass} disabled={pending} maxLength={40} onChange={(event) => setDuplicateSession(event.target.value)} value={duplicateSession} /></label>
+          </div>
+          <div className="flex flex-wrap gap-2.5">
+            <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await duplicatePlan({ planId: savedId, date: duplicateDate, session: duplicateSession }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } router.replace(`/rph/${encodeURIComponent(result.value.id)}`); router.refresh(); })} type="button">Duplikasi RPH</button>
+            {status !== "ARCHIVED" && <button className={`${buttonClass} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={pending} onClick={() => setConfirmation(true)} type="button">Arsipkan RPH</button>}
+          </div>
+          {confirmation && (
+            <div aria-label="Konfirmasi arsip" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm" role="group">
+              <p>Arsipkan RPH ini? Rencana tetap dapat dilihat dan dicetak.</p>
+              <div className="flex flex-wrap gap-2">
+                <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await archivePlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } setStatus("ARCHIVED"); setConfirmation(false); setFeedback({ message: "RPH berhasil diarsipkan.", failed: false }); router.refresh(); })} type="button">Ya, arsipkan</button>
+                <button className={buttonClass} disabled={pending} onClick={() => setConfirmation(false)} type="button">Batal</button>
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
+    )}
+    {pending && <p aria-live="polite" className="text-sm text-[#0F5C58]">Menyimpan…</p>}
+    {feedback.message && <p className={`rounded-xl border p-3.5 text-sm ${feedback.failed ? "border-rose-200 bg-rose-50 text-rose-800" : "border-teal-200 bg-teal-50 text-teal-900"}`} role={feedback.failed ? "alert" : "status"}>{feedback.message}</p>}
+    {objectiveModalOpen && (
+      <RphObjectiveModal
+        existingObjectives={availableObjectives}
+        onClose={() => setObjectiveModalOpen(false)}
+        onCreated={(created) => {
+          setAddedObjectives((prev) => [...prev, created]);
+          selectObjectiveId(created.id);
+          setObjectiveSearch("");
+          setObjectiveElementFilter("ALL");
+          setObjectiveModalOpen(false);
+          setFeedback({
+            message: `Tujuan "${created.code} · ${created.title}" ditambahkan ke bank sekolah dan dipilih.`,
+            failed: false,
+          });
+          router.refresh();
+        }}
+        onSelectExisting={(existing) => {
+          selectObjectiveId(existing.id);
+          setObjectiveModalOpen(false);
+          setFeedback({
+            message: `Tujuan "${existing.code} · ${existing.title}" dipilih untuk RPH ini.`,
+            failed: false,
+          });
+        }}
+        open={objectiveModalOpen}
+      />
+    )}
   </section>;
 }
 
 function Step({ title, children, disabled }: { title: string; children: ReactNode; disabled: boolean }) {
-  return <fieldset className="min-w-0 space-y-4 rounded-[6px] border border-slate-200 bg-white p-5 sm:p-6" disabled={disabled}><legend className="px-2 text-lg font-semibold text-slate-900">{title}</legend>{children}</fieldset>;
+  return <fieldset className="min-w-0 space-y-3.5" disabled={disabled}><legend className="mb-2 text-base font-bold text-slate-900 sm:text-lg">{title}</legend>{children}</fieldset>;
 }

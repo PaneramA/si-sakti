@@ -2,9 +2,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { compare } from "bcryptjs";
 
 const state = vi.hoisted(() => ({ role: "PRINCIPAL", memberships: [] as { schoolId: string; role: string }[], passwordHash: "original", accountPassword: "original", sessions: 1, audits: [] as unknown[] }));
-vi.mock("../../lib/auth", () => ({ requireSession: async () => ({ user: { id: "actor", email: "actor@example.test" } }) }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: async () => ({ user: { id: "actor", email: "actor@example.test" } }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("../../lib/db", () => {
+vi.mock("../../lib/core/db", () => {
   const client = {
     user: {
       findUnique: async () => ({ activeSchoolId: "school" }),

@@ -2,7 +2,7 @@ import { compare } from "bcryptjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { requireSessionMock } = vi.hoisted(() => ({ requireSessionMock: vi.fn() }));
-vi.mock("../../lib/auth", () => ({ requireSession: requireSessionMock }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import {
@@ -11,9 +11,9 @@ import {
   resetPrincipalPassword,
   selectSchool,
 } from "../../app/(protected)/superuser/schools/actions";
-import { auditActionsForCurrentSession } from "../../lib/audit";
-import { db } from "../../lib/db";
-import { requireActiveMembership } from "../../lib/school-context";
+import { auditActionsForCurrentSession } from "../../lib/core/audit";
+import { db } from "../../lib/core/db";
+import { requireActiveMembership } from "../../lib/core/school-context";
 
 describe("Superuser school actions", () => {
   let actorId: string;

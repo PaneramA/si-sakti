@@ -7,7 +7,7 @@ import {
   MODULE_KEYS,
   type ModuleKey,
   type PermissionLevel,
-} from "../../lib/permissions";
+} from "../../lib/core/permissions";
 
 const moduleLabels: Record<ModuleKey, string> = {
   DASHBOARD: "Dashboard",
@@ -63,15 +63,15 @@ export function PermissionEditor({ membershipId, permissions, canManage }: Props
   }
 
   return (
-    <section aria-label="Izin modul" className="space-y-3">
-      <h3 className="font-semibold text-slate-900">Izin modul</h3>
-      <div className="divide-y divide-slate-100 rounded-[5px] border border-slate-200">
+    <section aria-label="Izin modul" className="space-y-2.5">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-stone-600">Izin modul</h3>
+      <div className="divide-y divide-stone-200 overflow-hidden rounded-xl border border-stone-300 bg-white">
         {MODULE_KEYS.map((module) => (
           <div
             key={module}
-            className="grid gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)_auto] sm:items-center"
+            className="grid gap-2 px-3.5 py-2.5 even:bg-[#FAF8F5]/75 sm:grid-cols-[minmax(0,1fr)_9.5rem_12rem] sm:items-center"
           >
-            <label className="text-sm font-medium text-slate-700" htmlFor={`${membershipId}-${module}`}>
+            <label className="text-sm font-semibold text-slate-800" htmlFor={`${membershipId}-${module}`}>
               {moduleLabels[module]}
             </label>
             {canManage ? (
@@ -79,7 +79,7 @@ export function PermissionEditor({ membershipId, permissions, canManage }: Props
                 <select
                   id={`${membershipId}-${module}`}
                   aria-label={`Izin ${moduleLabels[module]}`}
-                  className="min-h-11 rounded-[5px] border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="min-h-9 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#0F5C58] focus:outline-none sm:text-sm"
                   disabled={pending}
                   value={levels[module]}
                   onChange={(event) =>
@@ -99,7 +99,7 @@ export function PermissionEditor({ membershipId, permissions, canManage }: Props
                   type="button"
                   disabled={pending}
                   onClick={() => save(module)}
-                  className="min-h-11 rounded-[5px] border border-blue-600 px-3 py-2 text-sm font-semibold text-blue-700 disabled:opacity-60"
+                  className="min-h-9 w-full cursor-pointer rounded-lg border border-[#0F5C58] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5C58] transition hover:bg-teal-50 disabled:opacity-60"
                 >
                   {pending && pendingModule === module
                     ? "Menyimpan…"
@@ -107,7 +107,7 @@ export function PermissionEditor({ membershipId, permissions, canManage }: Props
                 </button>
               </>
             ) : (
-              <p className="text-sm text-slate-600 sm:col-span-2">
+              <p className="text-sm text-stone-600 sm:col-span-2">
                 {permissionLabels[levels[module]]}
               </p>
             )}

@@ -1,4 +1,4 @@
-import { requireSession } from "@/lib/auth";
+import { requireSession } from "@/lib/core/auth";
 
 export default async function ProtectedLayout({
   children,

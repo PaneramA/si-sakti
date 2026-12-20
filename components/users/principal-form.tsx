@@ -3,10 +3,13 @@
 import { useId, useState, useTransition, type FormEvent } from "react";
 import { addPrincipal, createSchoolAndPrincipal, resetPrincipalPassword, selectSchool } from "../../app/(protected)/superuser/schools/actions";
 
-const fieldClass = "mt-1 block min-h-11 w-full rounded-[5px] border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-500 focus:outline-2 focus:outline-blue-100";
-const buttonClass = "min-h-11 rounded-[5px] bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-2 font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-60";
+const fieldClass = "mt-1.5 block min-h-11 w-full rounded-xl border border-stone-300 bg-[#FAF8F5]/60 px-3.5 py-2 text-slate-900 outline-none transition focus:border-[#0F5C58] focus:bg-white focus:ring-3 focus:ring-teal-500/15";
+const buttonClass = "min-h-11 cursor-pointer rounded-xl bg-gradient-to-r from-[#0F5C58] to-[#17857E] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5C58] disabled:opacity-60";
 
-type Props = { mode: "school" } | { mode: "principal" } | { mode: "reset"; principalUserId: string; principalEmail: string };
+type Props =
+  | { mode: "school"; onDone?: (message: string) => void }
+  | { mode: "principal"; onDone?: (message: string) => void }
+  | { mode: "reset"; principalUserId: string; principalEmail: string; onDone?: (message: string) => void };
 
 export function PrincipalForm(props: Props) {
   const id = useId();
@@ -31,7 +34,12 @@ export function PrincipalForm(props: Props) {
           else await addPrincipal(principal);
         }
         form.reset();
-        setMessage(props.mode === "reset" ? "Kata sandi berhasil direset. Sesi lama telah diakhiri." : "Data berhasil disimpan.");
+        const successMessage =
+          props.mode === "reset"
+            ? "Kata sandi berhasil direset. Sesi lama telah diakhiri."
+            : "Data berhasil disimpan.";
+        setMessage(successMessage);
+        props.onDone?.(successMessage);
       } catch {
         setFailed(true);
         setMessage("Gagal menyimpan. Periksa data, gunakan email yang belum terdaftar, dan pastikan akses Anda masih aktif. Silakan coba lagi.");

@@ -3,10 +3,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 const { session, userContext, membership } = vi.hoisted(() => ({
   session: vi.fn(), userContext: vi.fn(), membership: vi.fn(),
 }));
-vi.mock("../../lib/auth", () => ({ requireSession: session }));
+vi.mock("../../lib/core/auth", () => ({ requireSession: session }));
 // Only the unavailable persistence boundary is replaced. The session/context
 // guards, role check, validation and action entry points are the real code.
-vi.mock("../../lib/db", () => ({ db: {
+vi.mock("../../lib/core/db", () => ({ db: {
   user: { findUnique: userContext },
   schoolMembership: { findFirst: membership },
   $transaction: () => { throw new Error("A write transaction was reached"); },

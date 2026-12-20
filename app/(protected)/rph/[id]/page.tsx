@@ -1,11 +1,22 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
-import { RphDetail, type DetailPlan } from "../../../../components/rph/rph-detail";
-import { RphEditor } from "../../../../components/rph/rph-editor";
-import { getRphAccess, getRphEditorData, RphAuthorizationError, RphRecordNotFoundError } from "../../../../lib/rph";
+import { notFound } from "next/navigation";
+import { SchoolPageShell } from "../../../../components/dashboard/school-page-shell";
+import type { DetailPlan } from "../../../../components/rph/rph-detail";
+import { RphPlanWorkspace } from "../../../../components/rph/rph-plan-workspace";
+import { guardPage } from "../../../../lib/core/page-guard";
+import { getRphEditorData, RphAuthorizationError, RphRecordNotFoundError } from "../../../../lib/rph/rph";
 
-export default async function RphPlanPage({ params }: { params: Promise<{ id: string }> }) {
-    const data = await loadPlan(params);
+export default async function RphPlanPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+    const [data, resolvedSearch] = await Promise.all([
+      loadPlan(params),
+      searchParams ? searchParams : Promise.resolve({} as Record<string, string | string[] | undefined>),
+    ]);
     const plan = data.plan;
     if (!plan) notFound();
     const view: DetailPlan = {
@@ -13,26 +24,69 @@ export default async function RphPlanPage({ params }: { params: Promise<{ id: st
       creatorName: plan.creatorMembership.user.name, date: plan.date.toISOString().slice(0, 10),
       session: plan.session, templateId: plan.templateId, planLabel: plan.planLabel,
       theme: plan.theme, subtheme: plan.subtheme, durationMinutes: plan.durationMinutes,
-      opening: plan.opening, mainActivities: plan.mainActivities, closing: plan.closing, materials: plan.materials,
+      opening: plan.opening, openingItems: plan.openingItems,
+      mainActivities: plan.mainActivities, mainActivityItems: plan.mainActivityItems,
+      closing: plan.closing, closingItems: plan.closingItems,
+      materials: plan.materials,
       assessmentFocus: plan.assessmentFocus, assessmentTechniques: plan.assessmentTechniques, status: plan.status,
       reflectionSuccess: plan.reflectionSuccess, reflectionResponse: plan.reflectionResponse, reflectionFollowUp: plan.reflectionFollowUp,
       objectiveIds: plan.objectives.map(({ objective }) => objective.id),
       objectives: plan.objectives.map(({ objective }) => ({ id: objective.id, code: objective.code, title: objective.title })),
     };
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-    return <main className="rph-page min-h-screen bg-slate-50 px-4 py-8 sm:px-8"><div className="mx-auto max-w-4xl space-y-6"><nav data-print-hidden><Link className="text-sm font-semibold text-blue-700" href="/rph">← Kembali ke RPH</Link></nav><RphDetail plan={view} />{data.canEditPlan && plan.status !== "ARCHIVED" && <RphEditor groups={data.groups} key={plan.id} objectives={data.objectives} plan={view} templates={data.templates} today={today} />}</div></main>;
+    const initialAttachments = (plan.attachments ?? []).map(({ id, file }) => ({
+      id,
+      fileId: file.id,
+      originalName: file.originalName,
+      mimeType: file.mimeType,
+      sizeBytes: file.sizeBytes,
+    }));
+    const editable = data.canEditPlan && plan.status !== "ARCHIVED";
+    const openInEditMode = resolvedSearch.edit === "1";
+    const initialEditing = editable && (plan.status === "DRAFT" || openInEditMode);
+
+    return (
+      <SchoolPageShell>
+        <div className="rph-page w-full px-4 py-5 sm:px-6 lg:px-8">
+          <div className="w-full space-y-5">
+            <nav className="flex flex-wrap items-center justify-between gap-3" data-print-hidden>
+              <Link className="text-sm font-semibold text-[#0F5C58] hover:underline" href="/rph">
+                ← Kembali ke RPH
+              </Link>
+            </nav>
+
+            <RphPlanWorkspace
+              editable={editable}
+              editorPlan={view}
+              groups={data.groups}
+              initialAttachments={initialAttachments}
+              initialEditing={initialEditing}
+              initialUsage={data.storageUsage ?? null}
+              letterhead={data.letterhead ?? null}
+              objectives={data.objectives}
+              planId={plan.id}
+              templates={data.templates}
+              today={today}
+              view={view}
+            />
+          </div>
+        </div>
+      </SchoolPageShell>
+    );
 }
 
 async function loadPlan(params: Promise<{ id: string }>) {
-  try {
-    await getRphAccess();
-    const { id } = await params;
-    if (!id.trim() || id.length > 128) notFound();
-    // The service applies both active-school and teacher-creator scope before reading this ID.
-    return await getRphEditorData(id);
-  } catch (error) {
-    if (error instanceof RphAuthorizationError) redirect("/dashboard");
-    if (error instanceof RphRecordNotFoundError) notFound();
-    throw error;
-  }
+  const { id } = await params;
+  if (!id.trim() || id.length > 128) notFound();
+  return guardPage(
+    async () => {
+      try {
+        return await getRphEditorData(id);
+      } catch (error) {
+        if (error instanceof RphRecordNotFoundError) notFound();
+        throw error;
+      }
+    },
+    { catchErrors: [RphAuthorizationError] },
+  );
 }

@@ -4,17 +4,17 @@ import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { recordAudit } from "../../../../lib/audit";
-import { db } from "../../../../lib/db";
-import { hashControlledPassword, passwordSchema } from "../../../../lib/password-policy";
-import { replaceControlledCredential, requireSingleSchoolResetTarget } from "../../../../lib/controlled-credentials";
+import { recordAudit } from "../../../../lib/core/audit";
+import { db } from "../../../../lib/core/db";
+import { hashControlledPassword, passwordSchema } from "../../../../lib/core/password-policy";
+import { replaceControlledCredential, requireSingleSchoolResetTarget } from "../../../../lib/core/controlled-credentials";
 import {
   MODULE_KEYS,
   TEACHER_DEFAULT_PERMISSIONS,
   type ModuleKey,
   type PermissionLevel,
-} from "../../../../lib/permissions";
-import { requireActiveMembership } from "../../../../lib/school-context";
+} from "../../../../lib/core/permissions";
+import { requireActiveMembership } from "../../../../lib/core/school-context";
 
 const moduleSchema = z.enum(MODULE_KEYS);
 const permissionLevelSchema = z.enum(["NONE", "VIEW", "MANAGE"]);
@@ -58,6 +58,7 @@ async function requirePrincipal(client: Prisma.TransactionClient = db) {
 
 function refreshTeacherControls() {
   revalidatePath("/school/users");
+  revalidatePath("/school/settings");
   revalidatePath("/dashboard");
 }
 

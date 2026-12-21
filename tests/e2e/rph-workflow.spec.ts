@@ -17,7 +17,7 @@ async function signIn(page: Page, email: string, password: string) {
 async function expectReadOnly(page: Page) {
   await expect(page.getByRole("region", { name: "Editor RPH" })).toHaveCount(0);
   await expect(page.getByRole("button", {
-    name: /Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Arsipkan RPH/,
+    name: /Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Duplikat|Arsipkan RPH/,
   })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Buat RPH", exact: true })).toHaveCount(0);
 }
@@ -216,9 +216,19 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(detail.getByText("08:45", { exact: true })).toBeVisible();
       await expect(detail.getByText("Membereskan peralatan berkebun.", { exact: true })).toBeVisible();
 
-      // Verify RPH list shows "Lihat" for READY plans, opens preview first, and offers "Edit" inside preview
+      // Verify RPH Group Hub opens first, leads into group RPH list with creator & Duplikat, and READY opens preview first
       await teacherPage.goto("/rph");
+      const teacherGroupCard = teacherPage
+        .getByRole("article")
+        .filter({ has: teacherPage.getByRole("heading", { name: groupName, exact: true }) });
+      await expect(teacherGroupCard).toBeVisible();
+      await teacherGroupCard.getByRole("link", { name: "Buka daftar RPH" }).click();
+      await expect(teacherPage).toHaveURL(/\/rph\?learningGroupId=/);
+
       const readyCard = teacherPage.getByRole("article").filter({ has: teacherPage.getByRole("heading", { name: theme, exact: true }) });
+      await expect(readyCard).toContainText("Guru TK Ceria");
+      await expect(readyCard).toContainText("Anda");
+      await expect(readyCard.getByRole("button", { name: "Duplikat", exact: true })).toBeVisible();
       await expect(readyCard.getByRole("link", { name: "Lihat", exact: true })).toBeVisible();
       await readyCard.getByRole("link", { name: "Lihat", exact: true }).click();
       await expect(teacherPage).toHaveURL(detailUrl);
@@ -254,14 +264,46 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(detail.getByText(`Ibu Kepsek ${suffix}`)).toBeVisible();
       await teacherPage.emulateMedia({ media: "screen" });
 
+      // Principal browses Group Hub -> enters group -> sees creator -> reassigns RPH to Kelompok B
       await page.goto("/rph");
       await expectReadOnly(page);
+      const principalGroupCard = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: groupName, exact: true }) });
+      await expect(principalGroupCard).toBeVisible();
+      await principalGroupCard.getByRole("link", { name: "Buka daftar RPH" }).click();
+
       const planCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: theme, exact: true }) });
-      await planCard.getByRole("link", { name: "Lihat", exact: true }).click();
+      await expect(planCard).toContainText("Guru TK Ceria");
+      await planCard.getByRole("button", { name: "Pindah kelompok", exact: true }).click();
+      const reassignDialog = page.getByRole("dialog", { name: "Pindah kelompok belajar RPH" });
+      await expect(reassignDialog).toBeVisible();
+      await reassignDialog.getByLabel("Kelompok belajar tujuan").selectOption({ label: "Kelompok B" });
+      await reassignDialog.getByRole("button", { name: "Simpan kelompok" }).click();
+      await expect(reassignDialog).toHaveCount(0);
+      await expect(planCard).toHaveCount(0);
+
+      await page.getByRole("link", { name: "← Semua kelompok" }).click();
+      const kelompokBCard = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: "Kelompok B", exact: true }) });
+      await kelompokBCard.getByRole("link", { name: "Buka daftar RPH" }).click();
+
+      const movedPlanCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: theme, exact: true }) });
+      await expect(movedPlanCard).toContainText("Guru TK Ceria");
+      await movedPlanCard.getByRole("link", { name: "Lihat", exact: true }).click();
       await expect(page).toHaveURL(detailUrl);
       await expect(page.getByRole("article").getByText("Amati pertumbuhan besok.", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Cetak / Simpan PDF" })).toBeEnabled();
       await expectReadOnly(page);
+
+      // Quick 1-click duplicate from teacher detail view opens a fresh DRAFT in editor
+      await teacherPage.reload();
+      await teacherPage.getByRole("article").getByRole("button", { name: "Duplikat", exact: true }).click();
+      await expect(teacherPage).not.toHaveURL(detailUrl);
+      await expect(teacherPage).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
+      await expect(teacherPage.getByRole("region", { name: "Editor RPH" })).toBeVisible();
+      await expect(teacherPage.getByRole("article").getByText("Draf", { exact: true })).toBeVisible();
     } finally {
       const plans = await db.rphPlan.findMany({ where: { schoolId: school.id, session }, select: { id: true } });
       const groups = await db.learningGroup.findMany({ where: { schoolId: school.id, name: groupName }, select: { id: true } });

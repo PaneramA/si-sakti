@@ -114,6 +114,9 @@ async function requireStudentManager(client: Prisma.TransactionClient = db) {
 function refreshStudents() {
   revalidatePath("/students");
   revalidatePath("/students/classes");
+  revalidatePath("/rph");
+  revalidatePath("/rph/new");
+  revalidatePath("/rph/settings");
   revalidatePath("/school/users");
   revalidatePath("/school/settings");
   revalidatePath("/dashboard");
@@ -215,11 +218,11 @@ export async function saveSchoolClass(
       const actor = await requireClassManager(tx);
       const schoolId = actor.membership.schoolId;
 
-      const [existing, academicYear, learningGroup] = await Promise.all([
+      const [existing, academicYear, explicitGroup] = await Promise.all([
         parsed.id
           ? tx.schoolClass.findFirst({
               where: { id: parsed.id, schoolId },
-              select: { id: true },
+              select: { id: true, name: true, learningGroupId: true },
             })
           : Promise.resolve(null),
         tx.academicYear.findFirst({
@@ -229,7 +232,11 @@ export async function saveSchoolClass(
         parsed.learningGroupId
           ? tx.learningGroup.findFirst({
               where: { id: parsed.learningGroupId, schoolId },
-              select: { id: true },
+              select: {
+                id: true,
+                name: true,
+                _count: { select: { classes: true, rphPlans: true } },
+              },
             })
           : Promise.resolve(null),
       ]);
@@ -237,16 +244,71 @@ export async function saveSchoolClass(
       if (
         (parsed.id && !existing) ||
         !academicYear ||
-        (parsed.learningGroupId && !learningGroup)
+        (parsed.learningGroupId && !explicitGroup)
       ) {
         throw new StudentsRecordNotFoundError(
           "Tahun ajaran, kelompok belajar, atau kelas tidak tersedia di sekolah aktif.",
         );
       }
 
+      const normalizeGroupName = (value: string) => value.trim().toLowerCase();
+      const findMatchingGroup = async (name: string) => {
+        const target = normalizeGroupName(name);
+        const groups = await tx.learningGroup.findMany({
+          where: { schoolId },
+          select: { id: true, name: true },
+        });
+        return groups.find((group) => normalizeGroupName(group.name) === target) ?? null;
+      };
+
+      let resolvedLearningGroupId: string;
+      let orphanedCandidateId: string | null = null;
+
+      if (!explicitGroup) {
+        const matched = await findMatchingGroup(parsed.name);
+        if (matched) {
+          resolvedLearningGroupId = matched.id;
+        } else {
+          const created = await tx.learningGroup.create({
+            data: {
+              schoolId,
+              name: parsed.name,
+              ageBand: parsed.ageBand,
+            },
+            select: { id: true },
+          });
+          resolvedLearningGroupId = created.id;
+        }
+        if (
+          existing?.learningGroupId &&
+          existing.learningGroupId !== resolvedLearningGroupId
+        ) {
+          orphanedCandidateId = existing.learningGroupId;
+        }
+      } else if (
+        existing &&
+        existing.learningGroupId === explicitGroup.id &&
+        explicitGroup._count.classes === 1 &&
+        normalizeGroupName(existing.name) === normalizeGroupName(explicitGroup.name)
+      ) {
+        const collision = await findMatchingGroup(parsed.name);
+        if (collision && collision.id !== explicitGroup.id) {
+          resolvedLearningGroupId = collision.id;
+          orphanedCandidateId = explicitGroup.id;
+        } else {
+          await tx.learningGroup.update({
+            where: { schoolId_id: { schoolId, id: explicitGroup.id } },
+            data: { name: parsed.name, ageBand: parsed.ageBand },
+          });
+          resolvedLearningGroupId = explicitGroup.id;
+        }
+      } else {
+        resolvedLearningGroupId = explicitGroup.id;
+      }
+
       const data = {
         academicYearId: academicYear.id,
-        learningGroupId: learningGroup?.id ?? null,
+        learningGroupId: resolvedLearningGroupId,
         name: parsed.name,
         ageBand: parsed.ageBand,
       };
@@ -260,6 +322,21 @@ export async function saveSchoolClass(
             data: { ...data, schoolId },
             select: { id: true },
           });
+
+      if (orphanedCandidateId) {
+        const orphan = await tx.learningGroup.findFirst({
+          where: { id: orphanedCandidateId, schoolId },
+          select: {
+            id: true,
+            _count: { select: { classes: true, rphPlans: true } },
+          },
+        });
+        if (orphan && orphan._count.classes === 0 && orphan._count.rphPlans === 0) {
+          await tx.learningGroup.delete({
+            where: { schoolId_id: { schoolId, id: orphan.id } },
+          });
+        }
+      }
 
       await recordAudit(
         {

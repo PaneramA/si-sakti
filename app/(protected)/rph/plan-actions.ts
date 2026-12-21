@@ -7,6 +7,7 @@ import { recordAudit } from "../../../lib/core/audit";
 import { db } from "../../../lib/core/db";
 import {
   idSchema,
+  jakartaDateOnly,
   longTextSchema,
   objectiveElementSchema,
   optionalIdSchema,
@@ -14,6 +15,7 @@ import {
   planLabelSchema,
   refreshRph,
   requirePlanManager,
+  requireSettingsManager,
   shortTextSchema,
   techniquesSchema,
 } from "../../../lib/rph/action-shared";
@@ -86,7 +88,12 @@ const planSchema = z.object({
 const duplicateSchema = z.object({
   planId: idSchema,
   date: dateSchema.optional(),
-  session: sessionSchema,
+  session: z.string().trim().min(1).max(40).optional(),
+});
+
+const reassignGroupSchema = z.object({
+  planId: idSchema,
+  learningGroupId: idSchema,
 });
 
 const statusSchema = z.object({
@@ -112,6 +119,7 @@ export type SaveRphPlanInput = Omit<
   closingItems?: RphActivityItem[] | Prisma.JsonValue;
 };
 export type CreateTeacherLearningObjectiveInput = z.input<typeof teacherObjectiveSchema>;
+export type ReassignRphGroupInput = z.input<typeof reassignGroupSchema>;
 
 function isUniqueConflict(error: unknown): boolean {
   return (
@@ -225,13 +233,6 @@ async function replaceObjectives(
   }
 }
 
-function localDateOnly(now = new Date()): Date {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return new Date(`${year}-${month}-${day}T00:00:00.000Z`);
-}
-
 export async function saveRphPlan(
   input: SaveRphPlanInput,
 ): Promise<{ id: string; status: RphPlanStatus }> {
@@ -342,7 +343,6 @@ export async function duplicateRphPlan(input: {
         where: {
           id: parsed.planId,
           schoolId,
-          creatorMembershipId: actor.membershipId,
         },
         include: { objectives: { select: { objectiveId: true } } },
       });
@@ -355,8 +355,8 @@ export async function duplicateRphPlan(input: {
           learningGroupId: source.learningGroupId,
           creatorMembershipId: actor.membershipId,
           templateId: source.templateId,
-          date: parsed.date ?? localDateOnly(),
-          session: parsed.session,
+          date: parsed.date ?? jakartaDateOnly(),
+          session: parsed.session ?? (source.session || "Pagi"),
           planLabel: source.planLabel,
           theme: source.theme,
           subtheme: source.subtheme,
@@ -390,7 +390,10 @@ export async function duplicateRphPlan(input: {
           action: "RPH_PLAN_DUPLICATED",
           entityType: "RphPlan",
           entityId: duplicate.id,
-          metadata: { sourcePlanId: source.id },
+          metadata: {
+            sourcePlanId: source.id,
+            sourceCreatorMembershipId: source.creatorMembershipId,
+          },
         },
         tx,
       );
@@ -400,6 +403,65 @@ export async function duplicateRphPlan(input: {
 
   refreshRph(result.id);
   return result;
+}
+
+export async function reassignRphLearningGroup(
+  input: ReassignRphGroupInput,
+): Promise<{ id: string; learningGroupId: string }> {
+  await requireSettingsManager();
+  const parsed = reassignGroupSchema.parse(input);
+
+  const result = await db.$transaction(async (tx) => {
+    const actor = await requireSettingsManager(tx);
+    const schoolId = actor.membership.schoolId;
+
+    const [plan, targetGroup] = await Promise.all([
+      tx.rphPlan.findFirst({
+        where: { id: parsed.planId, schoolId },
+        select: { id: true, learningGroupId: true },
+      }),
+      tx.learningGroup.findFirst({
+        where: { id: parsed.learningGroupId, schoolId },
+        select: { id: true },
+      }),
+    ]);
+
+    if (!plan || !targetGroup) {
+      throw new RphRecordNotFoundError();
+    }
+
+    if (plan.learningGroupId === targetGroup.id) {
+      return { id: plan.id, learningGroupId: targetGroup.id, changed: false };
+    }
+
+    await tx.rphPlan.update({
+      where: { schoolId_id: { schoolId, id: plan.id } },
+      data: { learningGroupId: targetGroup.id },
+    });
+
+    await recordAudit(
+      {
+        actorUserId: actor.membership.userId,
+        schoolId,
+        action: "RPH_PLAN_GROUP_REASSIGNED",
+        entityType: "RphPlan",
+        entityId: plan.id,
+        metadata: {
+          fromLearningGroupId: plan.learningGroupId,
+          toLearningGroupId: targetGroup.id,
+        },
+      },
+      tx,
+    );
+
+    return { id: plan.id, learningGroupId: targetGroup.id, changed: true };
+  });
+
+  if (result.changed) {
+    refreshRph(result.id);
+  }
+
+  return { id: result.id, learningGroupId: result.learningGroupId };
 }
 
 export async function updateRphStatus(input: {

@@ -155,14 +155,39 @@ describe("RPH domain", () => {
     });
   });
 
-  it("rejects duplicate group date and session with P2002", async () => {
-    const data = planData({ date: new Date("2026-09-16T00:00:00.000Z") });
-
-    await db.rphPlan.create({ data });
-
-    await expect(db.rphPlan.create({ data })).rejects.toMatchObject({
-      code: "P2002",
+  it("allows multiple plans on the same group, date, session, and theme by the same or different teachers", async () => {
+    const peerUser = await db.user.create({
+      data: {
+        email: `peer-${crypto.randomUUID()}@example.test`,
+        name: "Peer Teacher",
+        passwordHash: "test-hash",
+      },
     });
+    const peerMembership = await db.schoolMembership.create({
+      data: { schoolId, userId: peerUser.id, role: "TEACHER" },
+    });
+
+    try {
+      const first = await db.rphPlan.create({
+        data: planData({ session: "Pagi", theme: "Lingkunganku" }),
+      });
+      const secondByPeer = await db.rphPlan.create({
+        data: planData({
+          creatorMembershipId: peerMembership.id,
+          session: "Pagi",
+          theme: "Lingkunganku",
+        }),
+      });
+      const thirdBySameTeacher = await db.rphPlan.create({
+        data: planData({ session: "Pagi", theme: "Lingkunganku" }),
+      });
+
+      expect(new Set([first.id, secondByPeer.id, thirdBySameTeacher.id]).size).toBe(3);
+    } finally {
+      await db.rphPlan.deleteMany({ where: { creatorMembershipId: peerMembership.id } });
+      await db.schoolMembership.delete({ where: { id: peerMembership.id } });
+      await db.user.delete({ where: { id: peerUser.id } });
+    }
   });
 
   it.each([

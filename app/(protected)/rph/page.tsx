@@ -1,18 +1,61 @@
 import { SchoolPageShell } from "../../../components/dashboard/school-page-shell";
-import { RphList, parseRphFilters } from "../../../components/rph/rph-list";
+import { RphList, isRphHubMode, parseRphFilters } from "../../../components/rph/rph-list";
 import { guardPage } from "../../../lib/core/page-guard";
-import { getRphAccess, listRphGroups, listRphPlans, RphAuthorizationError } from "../../../lib/rph/rph";
+import {
+  getRphAccess,
+  listRphGroups,
+  listRphGroupsWithStats,
+  listRphPlans,
+  RphAuthorizationError,
+} from "../../../lib/rph/rph";
 
-export default async function RphPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { access, filters, plans, groups } = await guardPage(
+export default async function RphPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { access, filters, plans, groups, groupSummaries } = await guardPage(
     async () => {
       const filters = parseRphFilters(await searchParams);
-      const [access, plans, groups] = await Promise.all([
+      if (isRphHubMode(filters)) {
+        const [access, groupSummaries] = await Promise.all([
+          getRphAccess(),
+          listRphGroupsWithStats(),
+        ]);
+        return {
+          access,
+          filters,
+          plans: [],
+          groups: groupSummaries.map(({ id, name }) => ({ id, name })),
+          groupSummaries,
+        };
+      }
+
+      const [access, rawPlans, groups] = await Promise.all([
         getRphAccess(),
         listRphPlans(filters),
         listRphGroups(),
       ]);
-      return { access, filters, plans, groups };
+      return {
+        access,
+        filters,
+        plans: rawPlans.map((plan) => ({
+          id: plan.id,
+          date: plan.date.toISOString().slice(0, 10),
+          session: plan.session,
+          theme: plan.theme,
+          subtheme: plan.subtheme,
+          status: plan.status,
+          creatorMembershipId: plan.creatorMembershipId,
+          creatorName: plan.creatorMembership.user.name,
+          learningGroup: {
+            id: plan.learningGroup.id,
+            name: plan.learningGroup.name,
+          },
+        })),
+        groups,
+        groupSummaries: [],
+      };
     },
     { catchErrors: [RphAuthorizationError] },
   );
@@ -22,9 +65,11 @@ export default async function RphPage({ searchParams }: { searchParams: Promise<
       <RphList
         canManagePlan={access.canManagePlan}
         canManageSettings={access.canManageSettings}
+        currentMembershipId={access.membershipId}
         filters={filters}
+        groupSummaries={groupSummaries}
         groups={groups}
-        plans={plans.map((plan) => ({ ...plan, date: plan.date.toISOString().slice(0, 10) }))}
+        plans={plans}
       />
     </SchoolPageShell>
   );

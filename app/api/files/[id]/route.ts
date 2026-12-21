@@ -36,10 +36,7 @@ async function authorizeFileAccess(
     const attachment = file.rphAttachments[0];
     if (!attachment) return false;
     if (mode === "read") {
-      return (
-        ctx.membership.role === "PRINCIPAL" ||
-        attachment.plan.creatorMembershipId === ctx.membershipId
-      );
+      return true;
     }
     return (
       ctx.canManagePlan &&

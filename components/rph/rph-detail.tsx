@@ -27,12 +27,22 @@ export function RphDetail({
   canEdit = false,
   editing = false,
   onToggleEdit,
+  canDuplicate = false,
+  duplicating = false,
+  onDuplicate,
+  canReassignGroup = false,
+  onOpenReassign,
 }: {
   plan: DetailPlan;
   letterhead?: SchoolLetterheadDTO | null;
   canEdit?: boolean;
   editing?: boolean;
   onToggleEdit?: () => void;
+  canDuplicate?: boolean;
+  duplicating?: boolean;
+  onDuplicate?: () => void;
+  canReassignGroup?: boolean;
+  onOpenReassign?: () => void;
 }) {
   const reflection = Boolean(
     plan.reflectionSuccess || plan.reflectionResponse || plan.reflectionFollowUp,
@@ -64,6 +74,27 @@ export function RphDetail({
               type="button"
             >
               {editing ? "Tutup editor" : "Edit"}
+            </button>
+          )}
+          {canDuplicate && onDuplicate && (
+            <button
+              className="min-h-11 cursor-pointer rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-sm font-semibold text-[#0F5C58] transition hover:bg-teal-100/80 disabled:opacity-60"
+              data-print-hidden
+              disabled={duplicating}
+              onClick={onDuplicate}
+              type="button"
+            >
+              {duplicating ? "Menduplikat…" : "Duplikat"}
+            </button>
+          )}
+          {canReassignGroup && onOpenReassign && (
+            <button
+              className="min-h-11 cursor-pointer rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-sm font-semibold text-[#0F5C58] transition hover:bg-teal-100/80"
+              data-print-hidden
+              onClick={onOpenReassign}
+              type="button"
+            >
+              Pindah kelompok
             </button>
           )}
           <button

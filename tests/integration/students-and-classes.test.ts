@@ -383,4 +383,146 @@ describe("Students and classes isolation and actions", () => {
     expect(listB.students.map((s) => s.id)).toEqual([studentB.id]);
     expect(listB.classes.map((c) => c.id)).toEqual([classB.id]);
   });
+
+  it("auto-syncs classes to RPH learning groups while protecting shared groups and preventing twin groups on rename", async () => {
+    const year1 = await saveAcademicYear({ name: "2025/2026", isActive: false });
+    const year2 = await saveAcademicYear({ name: "2026/2027", isActive: true });
+    revalidatePathMock.mockReset();
+
+    // 1. Auto-creates LearningGroup when omitted and reuses case-insensitively across years
+    const inklusi = await saveSchoolClass({
+      academicYearId: year2.id,
+      name: "Inklusi",
+      ageBand: "4–7 Tahun",
+    });
+    expect(revalidatePathMock).toHaveBeenCalledWith("/rph");
+    expect(revalidatePathMock).toHaveBeenCalledWith("/rph/new");
+    expect(revalidatePathMock).toHaveBeenCalledWith("/rph/settings");
+
+    const inklusiRecord = await db.schoolClass.findUniqueOrThrow({
+      where: { id: inklusi.id },
+      include: { learningGroup: true },
+    });
+    expect(inklusiRecord.learningGroup).toMatchObject({
+      name: "Inklusi",
+      ageBand: "4–7 Tahun",
+    });
+
+    const inklusiPrevYear = await saveSchoolClass({
+      academicYearId: year1.id,
+      name: "  inklusi  ",
+      ageBand: "4–7 Tahun",
+    });
+    const inklusiPrevRecord = await db.schoolClass.findUniqueOrThrow({
+      where: { id: inklusiPrevYear.id },
+    });
+    expect(inklusiPrevRecord.learningGroupId).toBe(inklusiRecord.learningGroupId);
+
+    // 2. 1:1 rename syncs LearningGroup name & ageBand
+    const soloClass = await saveSchoolClass({
+      academicYearId: year2.id,
+      name: "Kelompok C",
+      ageBand: "5–6 tahun",
+    });
+    const soloBefore = await db.schoolClass.findUniqueOrThrow({ where: { id: soloClass.id } });
+    await saveSchoolClass({
+      id: soloClass.id,
+      academicYearId: year2.id,
+      learningGroupId: soloBefore.learningGroupId,
+      name: "Kelompok C Pagi",
+      ageBand: "5–6 Tahun",
+    });
+    const syncedGroup = await db.learningGroup.findUniqueOrThrow({
+      where: { id: soloBefore.learningGroupId! },
+    });
+    expect(syncedGroup).toMatchObject({
+      name: "Kelompok C Pagi",
+      ageBand: "5–6 Tahun",
+    });
+
+    // 3. Review Focus #1: editing a single class explicitly linked to a broader group does NOT rename the broader group
+    const subClass = await saveSchoolClass({
+      academicYearId: year2.id,
+      learningGroupId: learningGroupAId,
+      name: "Kelas A1",
+      ageBand: "4–5 tahun",
+    });
+    await saveSchoolClass({
+      id: subClass.id,
+      academicYearId: year2.id,
+      learningGroupId: learningGroupAId,
+      name: "Kelas A1 Baru",
+      ageBand: "3–5 tahun",
+    });
+    const groupAAfter = await db.learningGroup.findUniqueOrThrow({
+      where: { id: learningGroupAId },
+    });
+    expect(groupAAfter.name).toBe("Kelompok A");
+
+    // 4. Review Focus #2: 1:1 rename colliding with an existing group re-links instead of creating twin groups,
+    // deletes old empty group if 0 RPHs, and preserves old group if RPHs already exist on it
+    await saveSchoolClass({
+      id: soloClass.id,
+      academicYearId: year2.id,
+      learningGroupId: soloBefore.learningGroupId,
+      name: " kelompok a ",
+      ageBand: "4–5 tahun",
+    });
+    const soloRelinked = await db.schoolClass.findUniqueOrThrow({ where: { id: soloClass.id } });
+    expect(soloRelinked.learningGroupId).toBe(learningGroupAId);
+    expect(
+      await db.learningGroup.findUnique({ where: { id: soloBefore.learningGroupId! } }),
+    ).toBeNull();
+    expect(
+      await db.learningGroup.count({
+        where: { schoolId: schoolAId, name: { equals: "Kelompok A", mode: "insensitive" } },
+      }),
+    ).toBe(1);
+
+    const withRphClass = await saveSchoolClass({
+      academicYearId: year2.id,
+      name: "Kelompok D",
+      ageBand: "5–6 tahun",
+    });
+    const withRphBefore = await db.schoolClass.findUniqueOrThrow({
+      where: { id: withRphClass.id },
+    });
+    const existingPlan = await db.rphPlan.create({
+      data: {
+        schoolId: schoolAId,
+        learningGroupId: withRphBefore.learningGroupId!,
+        creatorMembershipId: teacherManageA.membershipId,
+        date: new Date("2026-12-21T00:00:00.000Z"),
+        session: "Pagi",
+        planLabel: "RPH",
+        theme: "Tema D",
+        subtheme: "Sub D",
+        durationMinutes: 60,
+        opening: "A",
+        mainActivities: "B",
+        closing: "C",
+        materials: "D",
+        assessmentFocus: "E",
+        assessmentTechniques: "Observasi",
+      },
+    });
+    try {
+      await saveSchoolClass({
+        id: withRphClass.id,
+        academicYearId: year2.id,
+        learningGroupId: withRphBefore.learningGroupId,
+        name: "Kelompok A",
+        ageBand: "4–5 tahun",
+      });
+      const withRphAfter = await db.schoolClass.findUniqueOrThrow({
+        where: { id: withRphClass.id },
+      });
+      expect(withRphAfter.learningGroupId).toBe(learningGroupAId);
+      expect(
+        await db.learningGroup.findUnique({ where: { id: withRphBefore.learningGroupId! } }),
+      ).toMatchObject({ name: "Kelompok D" });
+    } finally {
+      await db.rphPlan.delete({ where: { id: existingPlan.id } });
+    }
+  });
 });

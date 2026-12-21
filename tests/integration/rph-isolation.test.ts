@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { requireSessionMock } = vi.hoisted(() => ({
@@ -6,12 +9,15 @@ const { requireSessionMock } = vi.hoisted(() => ({
 
 vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 
+import { DELETE as deleteFileRoute, GET as getFileRoute } from "../../app/api/files/[id]/route";
 import { db } from "../../lib/core/db";
+import { persistSchoolFile } from "../../lib/core/storage";
 import {
   getRphAccess,
   getRphEditorData,
   getRphSettingsData,
   listRphGroups,
+  listRphGroupsWithStats,
   listRphPlans,
 } from "../../lib/rph/rph";
 
@@ -152,47 +158,58 @@ describe("RPH query isolation", () => {
     userIds.length = 0;
   });
 
-  it("returns only the active teacher membership's own plans", async () => {
+  it("lets teachers read all same-school plans with creator names, supports scope=mine, and excludes foreign schools", async () => {
     const access = await getRphAccess();
-    const plans = await listRphPlans();
+    const allPlans = await listRphPlans();
+    const mineOnly = await listRphPlans({ scope: "mine" });
 
     expect(access).toMatchObject({
       level: "MANAGE",
+      membershipId: teacherA.membershipId,
       canManagePlan: true,
       canManageSettings: false,
       membership: { schoolId: schoolAId, userId: teacherA.id, role: "TEACHER" },
     });
-    expect(plans.map(({ id }) => id)).toEqual([planAId]);
-    expect(plans.map(({ id }) => id)).not.toContain(otherPlanAId);
-    expect(plans.map(({ id }) => id)).not.toContain(planBId);
+    expect(allPlans.map(({ id }) => id).sort()).toEqual([planAId, otherPlanAId].sort());
+    expect(allPlans.map(({ id }) => id)).not.toContain(planBId);
+    expect(
+      allPlans.find(({ id }) => id === otherPlanAId)?.creatorMembership.user.name,
+    ).toBe("Guru A Lain");
+    expect(mineOnly.map(({ id }) => id)).toEqual([planAId]);
   });
 
-  it("scopes VIEW access to the caller's own plans without edit authority", async () => {
+  it("lets VIEW teachers read all same-school plans and detail pages without edit authority", async () => {
     actAs(otherTeacherA);
 
     const access = await getRphAccess();
     const plans = await listRphPlans();
-    const editor = await getRphEditorData(otherPlanAId);
+    const ownEditor = await getRphEditorData(otherPlanAId);
+    const peerEditor = await getRphEditorData(planAId);
 
     expect(access).toMatchObject({
       level: "VIEW",
+      membershipId: otherTeacherA.membershipId,
       canManagePlan: false,
       canManageSettings: false,
     });
-    expect(plans.map(({ id }) => id)).toEqual([otherPlanAId]);
-    expect(plans.map(({ id }) => id)).not.toContain(planAId);
+    expect(plans.map(({ id }) => id).sort()).toEqual([planAId, otherPlanAId].sort());
     expect(plans.map(({ id }) => id)).not.toContain(planBId);
-    expect(editor).toMatchObject({
+    expect(ownEditor).toMatchObject({
       plan: { id: otherPlanAId },
+      canEditPlan: false,
+    });
+    expect(peerEditor).toMatchObject({
+      plan: { id: planAId },
       canEditPlan: false,
     });
   });
 
-  it("lets a principal read every current-school plan but never another school's", async () => {
+  it("lets a principal read every current-school plan and loads groups on detail view, but never another school's", async () => {
     actAs(principalA);
 
     const access = await getRphAccess();
     const plans = await listRphPlans();
+    const detail = await getRphEditorData(planAId);
 
     expect(access).toMatchObject({
       level: "MANAGE",
@@ -201,9 +218,45 @@ describe("RPH query isolation", () => {
     });
     expect(plans.map(({ id }) => id).sort()).toEqual([planAId, otherPlanAId].sort());
     expect(plans.map(({ id }) => id)).not.toContain(planBId);
+    expect(detail.canEditPlan).toBe(false);
+    expect(detail.groups.map(({ id }) => id)).toEqual([groupAId]);
 
     const groups = await listRphGroups();
     expect(groups).toEqual([{ id: groupAId, name: "Kelompok A" }]);
+  });
+
+  it("returns accurate per-group status counts scoped strictly to the active school", async () => {
+    const emptyGroup = await db.learningGroup.create({
+      data: { schoolId: schoolAId, name: "Inklusi", ageBand: "4-7 tahun" },
+    });
+    await db.rphPlan.update({
+      where: { id: otherPlanAId },
+      data: { status: "READY" },
+    });
+
+    const stats = await listRphGroupsWithStats();
+    expect(stats).toEqual([
+      {
+        id: emptyGroup.id,
+        name: "Inklusi",
+        ageBand: "4-7 tahun",
+        totalPlans: 0,
+        draftCount: 0,
+        readyCount: 0,
+        doneCount: 0,
+        archivedCount: 0,
+      },
+      {
+        id: groupAId,
+        name: "Kelompok A",
+        ageBand: "4-5 tahun",
+        totalPlans: 2,
+        draftCount: 1,
+        readyCount: 1,
+        doneCount: 0,
+        archivedCount: 0,
+      },
+    ]);
   });
 
   it("applies school-scoped list filters", async () => {
@@ -217,7 +270,7 @@ describe("RPH query isolation", () => {
     ).toEqual([expect.objectContaining({ id: planAId, theme: "Milik Guru A" })]);
   });
 
-  it("hides other-teacher and foreign-school editor records from a teacher", async () => {
+  it("allows reading peer editor records in the same school as read-only while hiding foreign-school plans", async () => {
     await expect(getRphEditorData(planAId)).resolves.toMatchObject({
       plan: {
         id: planAId,
@@ -227,12 +280,68 @@ describe("RPH query isolation", () => {
       },
       canEditPlan: true,
     });
-    await expect(getRphEditorData(otherPlanAId)).rejects.toMatchObject({
-      name: "RphRecordNotFoundError",
+    await expect(getRphEditorData(otherPlanAId)).resolves.toMatchObject({
+      plan: { id: otherPlanAId },
+      canEditPlan: false,
     });
     await expect(getRphEditorData(planBId)).rejects.toMatchObject({
       name: "RphRecordNotFoundError",
     });
+  });
+
+  it("allows same-school teachers to read peer RPH attachments while blocking peer deletion and foreign-school access", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-collab-files-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
+
+    try {
+      const savedFile = await persistSchoolFile({
+        schoolId: schoolAId,
+        uploaderMembershipId: otherTeacherA.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "lembar-kegiatan.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from("%PDF-1.4 peer attachment"),
+      });
+      await db.rphAttachment.create({
+        data: {
+          schoolId: schoolAId,
+          planId: otherPlanAId,
+          fileId: savedFile.id,
+        },
+      });
+
+      // teacherA (peer in same school with MANAGE) can GET attachment (200)
+      actAs(teacherA);
+      const getByPeer = await getFileRoute(new Request(`http://localhost/api/files/${savedFile.id}`), {
+        params: Promise.resolve({ id: savedFile.id }),
+      });
+      expect(getByPeer.status).toBe(200);
+
+      // teacherA CANNOT DELETE peer's attachment (403)
+      const deleteByPeer = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${savedFile.id}`, { method: "DELETE" }),
+        { params: Promise.resolve({ id: savedFile.id }) },
+      );
+      expect(deleteByPeer.status).toBe(403);
+
+      // foreign school teacherB gets 404
+      actAs(teacherB);
+      const getByForeign = await getFileRoute(
+        new Request(`http://localhost/api/files/${savedFile.id}`),
+        { params: Promise.resolve({ id: savedFile.id }) },
+      );
+      expect(getByForeign.status).toBe(404);
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
+      await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("returns only active-school settings to a principal and rejects teachers", async () => {

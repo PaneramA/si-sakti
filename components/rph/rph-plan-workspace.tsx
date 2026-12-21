@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, type ComponentProps } from "react";
+import { useRouter } from "next/navigation";
+import { useRef, useState, useTransition, type ComponentProps } from "react";
 
-import type { SchoolLetterheadDTO } from "../../lib/rph/rph";
+import { duplicatePlan } from "../../app/(protected)/rph/workflow-actions";
 import type { ObjectiveOption } from "../../lib/rph/objectives";
+import type { SchoolLetterheadDTO } from "../../lib/rph/rph";
 import {
   RphAttachmentsPanel,
   type RphAttachmentItem,
@@ -11,6 +13,7 @@ import {
 } from "./rph-attachments";
 import { RphDetail, type DetailPlan } from "./rph-detail";
 import { RphEditor, type EditorPlan } from "./rph-editor";
+import { RphReassignGroupModal } from "./rph-reassign-group-modal";
 
 type RphPlanWorkspaceProps = {
   planId: string;
@@ -25,6 +28,8 @@ type RphPlanWorkspaceProps = {
   initialUsage: StorageUsageDTO | null;
   editable: boolean;
   initialEditing: boolean;
+  canDuplicate?: boolean;
+  canReassignGroup?: boolean;
 };
 
 export function RphPlanWorkspace({
@@ -40,8 +45,15 @@ export function RphPlanWorkspace({
   initialUsage,
   editable,
   initialEditing,
+  canDuplicate = false,
+  canReassignGroup = false,
 }: RphPlanWorkspaceProps) {
+  const router = useRouter();
+  const duplicateBusy = useRef(false);
   const [editing, setEditing] = useState(editable && initialEditing);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [duplicating, startDuplicateTransition] = useTransition();
   const showEditor = editable && editing;
 
   function handleToggleEdit() {
@@ -59,8 +71,38 @@ export function RphPlanWorkspace({
     });
   }
 
+  function handleDuplicate() {
+    if (duplicateBusy.current) return;
+    duplicateBusy.current = true;
+    setActionError("");
+    startDuplicateTransition(async () => {
+      try {
+        const result = await duplicatePlan({ planId });
+        if (!result.ok) {
+          setActionError(result.message);
+          return;
+        }
+        router.push(`/rph/${encodeURIComponent(result.value.id)}`);
+      } catch {
+        setActionError("Tidak dapat menghubungi server. Silakan coba lagi.");
+      } finally {
+        duplicateBusy.current = false;
+      }
+    });
+  }
+
   return (
     <>
+      {actionError && (
+        <p
+          className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700"
+          data-print-hidden
+          role="alert"
+        >
+          {actionError}
+        </p>
+      )}
+
       {showEditor && (
         <div className="flex flex-wrap gap-2 xl:hidden" data-print-hidden>
           <a
@@ -86,9 +128,14 @@ export function RphPlanWorkspace({
         }
       >
         <RphDetail
+          canDuplicate={canDuplicate}
           canEdit={editable}
+          canReassignGroup={canReassignGroup}
+          duplicating={duplicating}
           editing={showEditor}
           letterhead={letterhead}
+          onDuplicate={handleDuplicate}
+          onOpenReassign={() => setReassignOpen(true)}
           onToggleEdit={handleToggleEdit}
           plan={view}
         />
@@ -134,6 +181,18 @@ export function RphPlanWorkspace({
           )}
         </div>
       </div>
+
+      {canReassignGroup && reassignOpen && (
+        <RphReassignGroupModal
+          creatorName={view.creatorName}
+          currentGroupId={view.learningGroupId}
+          groups={groups}
+          onClose={() => setReassignOpen(false)}
+          open={reassignOpen}
+          planId={planId}
+          planTheme={view.theme}
+        />
+      )}
     </>
   );
 }

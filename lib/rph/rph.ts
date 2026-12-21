@@ -9,6 +9,7 @@ import { withResolvedActivityItems } from "./activities";
 
 export type RphAccess = {
   membership: ActiveMembership;
+  membershipId: string;
   level: "VIEW" | "MANAGE";
   canManagePlan: boolean;
   canManageSettings: boolean;
@@ -123,7 +124,7 @@ export async function getSchoolLetterhead(
   };
 }
 
-export type RphContext = RphAccess & { membershipId: string };
+export type RphContext = RphAccess;
 
 export async function requireRphContext(
   client: Prisma.TransactionClient = db,
@@ -147,6 +148,7 @@ export async function getRphAccess(): Promise<RphAccess> {
   const context = await requireRphContext();
   return {
     membership: context.membership,
+    membershipId: context.membershipId,
     level: context.level,
     canManagePlan: context.canManagePlan,
     canManageSettings: context.canManageSettings,
@@ -159,6 +161,7 @@ const listInputSchema = z
     learningGroupId: z.string().trim().min(1).max(128).optional(),
     from: z.date().refine((value) => !Number.isNaN(value.getTime())).optional(),
     to: z.date().refine((value) => !Number.isNaN(value.getTime())).optional(),
+    scope: z.enum(["all", "mine"]).optional(),
   })
   .optional();
 
@@ -167,6 +170,7 @@ export async function listRphPlans(input?: {
   learningGroupId?: string;
   from?: Date;
   to?: Date;
+  scope?: "all" | "mine";
 }) {
   const parsed = listInputSchema.parse(input) ?? {};
   const context = await requireRphContext();
@@ -178,7 +182,7 @@ export async function listRphPlans(input?: {
     where: {
       schoolId: context.membership.schoolId,
       creatorMembershipId:
-        context.membership.role === "TEACHER" ? context.membershipId : undefined,
+        parsed.scope === "mine" ? context.membershipId : undefined,
       status: parsed.status,
       learningGroupId: parsed.learningGroupId,
       date,
@@ -204,6 +208,17 @@ export async function listRphPlans(input?: {
   });
 }
 
+export type RphGroupSummary = {
+  id: string;
+  name: string;
+  ageBand: string;
+  totalPlans: number;
+  draftCount: number;
+  readyCount: number;
+  doneCount: number;
+  archivedCount: number;
+};
+
 export async function listRphGroups(): Promise<Array<{ id: string; name: string }>> {
   const context = await requireRphContext();
   return db.learningGroup.findMany({
@@ -213,18 +228,70 @@ export async function listRphGroups(): Promise<Array<{ id: string; name: string 
   });
 }
 
+export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
+  const context = await requireRphContext();
+  const schoolId = context.membership.schoolId;
+  const [groups, counts] = await Promise.all([
+    db.learningGroup.findMany({
+      where: { schoolId },
+      select: { id: true, name: true, ageBand: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    }),
+    db.rphPlan.groupBy({
+      by: ["learningGroupId", "status"],
+      where: { schoolId },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const statsByGroup = new Map<
+    string,
+    Pick<
+      RphGroupSummary,
+      "totalPlans" | "draftCount" | "readyCount" | "doneCount" | "archivedCount"
+    >
+  >();
+
+  for (const row of counts) {
+    const entry = statsByGroup.get(row.learningGroupId) ?? {
+      totalPlans: 0,
+      draftCount: 0,
+      readyCount: 0,
+      doneCount: 0,
+      archivedCount: 0,
+    };
+    const count = row._count._all;
+    entry.totalPlans += count;
+    if (row.status === "DRAFT") entry.draftCount += count;
+    else if (row.status === "READY") entry.readyCount += count;
+    else if (row.status === "DONE") entry.doneCount += count;
+    else if (row.status === "ARCHIVED") entry.archivedCount += count;
+    statsByGroup.set(row.learningGroupId, entry);
+  }
+
+  return groups.map((group) => ({
+    ...group,
+    ...(statsByGroup.get(group.id) ?? {
+      totalPlans: 0,
+      draftCount: 0,
+      readyCount: 0,
+      doneCount: 0,
+      archivedCount: 0,
+    }),
+  }));
+}
+
 export async function getRphEditorData(planId?: string) {
   const context = await requireRphContext();
   const id = planId
     ? z.string().trim().min(1).max(128).parse(planId)
     : undefined;
   const schoolId = context.membership.schoolId;
-  const teacherPlanScope =
-    context.membership.role === "TEACHER" ? context.membershipId : undefined;
+  const loadGroups = context.canManagePlan || context.canManageSettings;
   const loadEditorCatalog = context.canManagePlan;
 
   const [groups, objectives, templates, plan, letterhead] = await Promise.all([
-    loadEditorCatalog
+    loadGroups
       ? db.learningGroup.findMany({
           where: { schoolId },
           orderBy: [{ name: "asc" }, { id: "asc" }],
@@ -247,7 +314,6 @@ export async function getRphEditorData(planId?: string) {
           where: {
             id,
             schoolId,
-            creatorMembershipId: teacherPlanScope,
           },
           include: {
             learningGroup: true,
@@ -290,6 +356,7 @@ export async function getRphEditorData(planId?: string) {
   return {
     access: {
       membership: context.membership,
+      membershipId: context.membershipId,
       level: context.level,
       canManagePlan: context.canManagePlan,
       canManageSettings: context.canManageSettings,

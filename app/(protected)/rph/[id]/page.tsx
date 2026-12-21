@@ -56,6 +56,8 @@ export default async function RphPlanPage({
             </nav>
 
             <RphPlanWorkspace
+              canDuplicate={Boolean(data.access?.canManagePlan)}
+              canReassignGroup={Boolean(data.access?.canManageSettings)}
               editable={editable}
               editorPlan={view}
               groups={data.groups}

@@ -81,10 +81,18 @@ export type RphEditorProps = {
   objectives: ObjectiveOption[];
   templates: Template[];
   plan?: EditorPlan;
+  defaultLearningGroupId?: string;
 };
 const stageLabels = ["Identitas", "Tujuan", "Kegiatan", "Asesmen", "Tinjau & simpan"] as const;
 
-export function RphEditor({ today, groups, objectives, templates, plan }: RphEditorProps) {
+export function RphEditor({
+  today,
+  groups,
+  objectives,
+  templates,
+  plan,
+  defaultLearningGroupId,
+}: RphEditorProps) {
   const id = useId();
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -101,7 +109,7 @@ export function RphEditor({ today, groups, objectives, templates, plan }: RphEdi
   const [objectiveSearch, setObjectiveSearch] = useState("");
   const [objectiveElementFilter, setObjectiveElementFilter] = useState<"ALL" | ObjectiveElementKey>("ALL");
   const [values, setValues] = useState<EditorValues>({
-    learningGroupId: plan?.learningGroupId ?? groups[0]?.id ?? "", date: plan?.date ?? today,
+    learningGroupId: plan?.learningGroupId ?? defaultLearningGroupId ?? groups[0]?.id ?? "", date: plan?.date ?? today,
     session: plan?.session ?? "Pagi", planLabel: plan?.planLabel ?? "RPH", templateId: plan?.templateId ?? null,
     theme: plan?.theme ?? "", subtheme: plan?.subtheme ?? "", durationMinutes: plan?.durationMinutes ?? 90,
     opening: plan?.opening ?? "",

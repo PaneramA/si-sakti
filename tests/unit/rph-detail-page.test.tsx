@@ -16,7 +16,7 @@ vi.mock("../../lib/rph/rph", async (importOriginal) => ({
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(() => { throw new Error("not found"); }),
   redirect: vi.fn(() => { throw new Error("redirect"); }),
-  useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
 import RphPlanPage from "../../app/(protected)/rph/[id]/page";
@@ -97,5 +97,50 @@ describe("archived RPH detail page", () => {
     );
     expect(editingHtml).toContain("Editor RPH");
     expect(editingHtml).toContain("Tutup editor");
+  });
+
+  it("renders Duplikat on peer read-only detail view for MANAGE teachers and Pindah kelompok for principals", async () => {
+    const baseData = await mocks.getRphEditorData();
+    mocks.getRphEditorData.mockResolvedValueOnce({
+      ...baseData,
+      canEditPlan: false,
+      access: {
+        canManagePlan: true,
+        canManageSettings: false,
+        membershipId: "mem-peer",
+        level: "MANAGE",
+      },
+      plan: { ...baseData.plan, id: "plan-peer", status: "DONE" },
+    });
+
+    const peerTeacherHtml = renderToStaticMarkup(
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-peer" }) }),
+    );
+    expect(peerTeacherHtml).toContain("Duplikat");
+    expect(peerTeacherHtml).not.toContain(">Edit<");
+    expect(peerTeacherHtml).not.toContain("Pindah kelompok");
+
+    mocks.getRphEditorData.mockResolvedValueOnce({
+      ...baseData,
+      canEditPlan: false,
+      access: {
+        canManagePlan: false,
+        canManageSettings: true,
+        membershipId: "mem-principal",
+        level: "MANAGE",
+      },
+      groups: [
+        { id: "group-0", name: "Inklusi" },
+        { id: "group-1", name: "Kelompok B" },
+      ],
+      plan: { ...baseData.plan, id: "plan-peer", status: "DONE" },
+    });
+
+    const principalHtml = renderToStaticMarkup(
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-peer" }) }),
+    );
+    expect(principalHtml).toContain("Pindah kelompok");
+    expect(principalHtml).not.toContain("Duplikat");
+    expect(principalHtml).not.toContain(">Edit<");
   });
 });

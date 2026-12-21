@@ -63,6 +63,16 @@ export async function requireSettingsManager(client: Prisma.TransactionClient = 
   return context;
 }
 
+export function jakartaDateOnly(now = new Date()): Date {
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  return new Date(`${ymd}T00:00:00.000Z`);
+}
+
 export function refreshRph(planId?: string) {
   revalidatePath("/rph");
   revalidatePath("/rph/new");

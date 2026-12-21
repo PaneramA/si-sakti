@@ -5,8 +5,10 @@ import {
   archiveRphPlan,
   createTeacherLearningObjective,
   duplicateRphPlan,
+  reassignRphLearningGroup,
   saveRphPlan,
   type CreateTeacherLearningObjectiveInput,
+  type ReassignRphGroupInput,
   type SaveRphPlanInput,
 } from "./plan-actions";
 import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../../lib/rph/rph";
@@ -52,4 +54,11 @@ export async function archivePlan(input: { planId: string }) {
 
 export async function createObjective(input: CreateTeacherLearningObjectiveInput) {
   return feedback(() => createTeacherLearningObjective(input), "__ISSUE__");
+}
+
+export async function reassignPlanGroup(input: ReassignRphGroupInput) {
+  return feedback(
+    () => reassignRphLearningGroup(input),
+    "Pilih RPH dan kelompok belajar tujuan yang valid.",
+  );
 }

@@ -12,9 +12,11 @@ import {
   archiveRphPlan,
   createTeacherLearningObjective,
   duplicateRphPlan,
+  reassignRphLearningGroup,
   saveRphPlan,
   updateRphStatus,
 } from "../../app/(protected)/rph/plan-actions";
+import { jakartaDateOnly } from "../../lib/rph/action-shared";
 import {
   archiveRphTemplate,
   saveLearningGroup,
@@ -545,12 +547,7 @@ describe("RPH actions", () => {
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
-  const protectedPlanMutations = [
-    {
-      operation: "duplicate",
-      invoke: (planId: string) =>
-        duplicateRphPlan({ planId, date: "2026-09-25", session: "Siang" }),
-    },
+  const ownerOnlyPlanMutations = [
     {
       operation: "status change",
       invoke: (planId: string) => updateRphStatus({ planId, status: "READY" }),
@@ -559,6 +556,15 @@ describe("RPH actions", () => {
       operation: "archive",
       invoke: (planId: string) => archiveRphPlan({ planId }),
     },
+  ] as const;
+
+  const protectedPlanMutations = [
+    {
+      operation: "duplicate",
+      invoke: (planId: string) =>
+        duplicateRphPlan({ planId, date: "2026-09-25", session: "Siang" }),
+    },
+    ...ownerOnlyPlanMutations,
   ] as const;
 
   const permissionDeniedPlanMutations = (
@@ -570,7 +576,7 @@ describe("RPH actions", () => {
     protectedPlanMutations.map((mutation) => ({ ...permission, ...mutation })),
   );
 
-  it.each(protectedPlanMutations)(
+  it.each(ownerOnlyPlanMutations)(
     "denies $operation for another teacher's plan",
     async ({ invoke }) => {
       const otherPlan = await createPlan(otherManager.membershipId);
@@ -581,6 +587,68 @@ describe("RPH actions", () => {
       expect(revalidatePathMock).not.toHaveBeenCalled();
     },
   );
+
+  it("allows a MANAGE teacher to duplicate another teacher's DONE or ARCHIVED plan into an actor-owned DRAFT while rejecting principals", async () => {
+    for (const status of ["DONE", "ARCHIVED"] as const) {
+      const peerPlan = await createPlan(otherManager.membershipId, {
+        status,
+        session: "Siang",
+        theme: `Tema Rekan ${status}`,
+        reflectionSuccess: "Catatan refleksi rekan",
+        reflectionResponse: "Respons anak rekan",
+        reflectionFollowUp: "Tindak lanjut rekan",
+      });
+      await db.rphPlanObjective.create({
+        data: { schoolId: activeSchoolId, planId: peerPlan.id, objectiveId },
+      });
+
+      const result = await duplicateRphPlan({ planId: peerPlan.id });
+      const duplicate = await db.rphPlan.findUniqueOrThrow({
+        where: { id: result.id },
+        include: { objectives: true },
+      });
+
+      expect(duplicate).toMatchObject({
+        schoolId: activeSchoolId,
+        creatorMembershipId: manager.membershipId,
+        learningGroupId: groupId,
+        session: "Siang",
+        theme: `Tema Rekan ${status}`,
+        status: "DRAFT",
+        reflectionSuccess: null,
+        reflectionResponse: null,
+        reflectionFollowUp: null,
+      });
+      expect(duplicate.objectives.map((o) => o.objectiveId)).toEqual([objectiveId]);
+
+      const audit = await db.auditLog.findFirstOrThrow({
+        where: { entityId: duplicate.id, action: "RPH_PLAN_DUPLICATED" },
+      });
+      expect(audit.metadata).toMatchObject({
+        sourcePlanId: peerPlan.id,
+        sourceCreatorMembershipId: otherManager.membershipId,
+      });
+
+      // Original peer plan remains untouched
+      await expect(
+        db.rphPlan.findUniqueOrThrow({ where: { id: peerPlan.id } }),
+      ).resolves.toMatchObject({
+        creatorMembershipId: otherManager.membershipId,
+        status,
+        reflectionSuccess: "Catatan refleksi rekan",
+      });
+    }
+
+    // Principal cannot duplicate plans
+    const anyPlan = await createPlan(otherManager.membershipId);
+    revalidatePathMock.mockReset();
+    actAs(principal);
+    await expect(duplicateRphPlan({ planId: anyPlan.id })).rejects.toMatchObject({
+      name: "RphAuthorizationError",
+      code: "RPH_MANAGE_REQUIRED",
+    });
+    expect(revalidatePathMock).not.toHaveBeenCalled();
+  });
 
   it.each(protectedPlanMutations)(
     "denies $operation for a foreign-school plan",
@@ -726,40 +794,129 @@ describe("RPH actions", () => {
     expect(revalidatePathMock).toHaveBeenCalledWith(`/rph/${result.id}`);
   });
 
-  it("defaults a duplicate to the current local date and Pagi session", async () => {
-    const source = await createPlan();
-    const before = new Date();
+  it("defaults a duplicate to the Asia/Jakarta calendar date and preserves source session", async () => {
+    expect(
+      jakartaDateOnly(new Date("2026-12-21T18:30:00.000Z")).toISOString(),
+    ).toBe("2026-12-22T00:00:00.000Z");
+
+    const source = await createPlan(manager.membershipId, { session: "Sore" });
+    const before = jakartaDateOnly(new Date()).toISOString().slice(0, 10);
 
     const result = await duplicateRphPlan({ planId: source.id });
 
-    const after = new Date();
+    const after = jakartaDateOnly(new Date()).toISOString().slice(0, 10);
     const duplicate = await db.rphPlan.findUniqueOrThrow({ where: { id: result.id } });
-    const localDate = (value: Date) =>
-      [
-        value.getFullYear(),
-        String(value.getMonth() + 1).padStart(2, "0"),
-        String(value.getDate()).padStart(2, "0"),
-      ].join("-");
-    expect([localDate(before), localDate(after)]).toContain(
-      duplicate.date.toISOString().slice(0, 10),
-    );
-    expect(duplicate.session).toBe("Pagi");
+    expect([before, after]).toContain(duplicate.date.toISOString().slice(0, 10));
+    expect(duplicate.session).toBe("Sore");
   });
 
-  it("surfaces duplicate date and session collisions without revalidation", async () => {
+  it("allows duplicating onto an already-occupied group, date, and session without collision", async () => {
     const source = await createPlan();
-    await createPlan(manager.membershipId, {
+    const occupied = await createPlan(otherManager.membershipId, {
       date: new Date("2026-09-21T00:00:00.000Z"),
       session: "Pagi",
     });
 
-    await expect(
-      duplicateRphPlan({ planId: source.id, date: "2026-09-21" }),
-    ).rejects.toMatchObject({
-      name: "RphPlanConflictError",
-      code: "RPH_PLAN_CONFLICT",
+    const duplicated = await duplicateRphPlan({
+      planId: source.id,
+      date: "2026-09-21",
+      session: "Pagi",
     });
-    expect(revalidatePathMock).not.toHaveBeenCalled();
+
+    expect(duplicated.id).not.toBe(occupied.id);
+    expect(duplicated.id).not.toBe(source.id);
+    expect(revalidatePathMock).toHaveBeenCalledWith(`/rph/${duplicated.id}`);
+  });
+
+  it("lets a principal reassign any active-school RPH across groups while auditing changes and rejecting teachers or foreign IDs", async () => {
+    const targetGroup = await db.learningGroup.create({
+      data: { schoolId: activeSchoolId, name: "Inklusi", ageBand: "4-7 tahun" },
+    });
+    // Pre-occupy targetGroup on same date & session to prove no collision on reassignment
+    await createPlan(otherManager.membershipId, {
+      learningGroupId: targetGroup.id,
+      date: new Date("2026-09-22T00:00:00.000Z"),
+      session: "Pagi",
+    });
+
+    const teacherPlan = await createPlan(manager.membershipId, {
+      date: new Date("2026-09-22T00:00:00.000Z"),
+      session: "Pagi",
+      status: "ARCHIVED",
+      theme: "Salah Masuk Kelompok B",
+    });
+
+    // Teachers cannot reassign learning groups
+    await expect(
+      reassignRphLearningGroup({
+        planId: teacherPlan.id,
+        learningGroupId: targetGroup.id,
+      }),
+    ).rejects.toMatchObject({
+      name: "RphAuthorizationError",
+      code: "RPH_SETTINGS_REQUIRED",
+    });
+
+    actAs(principal);
+    revalidatePathMock.mockReset();
+
+    const reassigned = await reassignRphLearningGroup({
+      planId: teacherPlan.id,
+      learningGroupId: targetGroup.id,
+    });
+    expect(reassigned).toEqual({
+      id: teacherPlan.id,
+      learningGroupId: targetGroup.id,
+    });
+
+    const updated = await db.rphPlan.findUniqueOrThrow({
+      where: { id: teacherPlan.id },
+    });
+    expect(updated).toMatchObject({
+      learningGroupId: targetGroup.id,
+      creatorMembershipId: manager.membershipId,
+      status: "ARCHIVED",
+      theme: "Salah Masuk Kelompok B",
+    });
+
+    const audits = await db.auditLog.findMany({
+      where: { entityId: teacherPlan.id, action: "RPH_PLAN_GROUP_REASSIGNED" },
+    });
+    expect(audits).toHaveLength(1);
+    expect(audits[0].metadata).toEqual({
+      fromLearningGroupId: groupId,
+      toLearningGroupId: targetGroup.id,
+    });
+    expect(revalidatePathMock).toHaveBeenCalledWith("/rph");
+    expect(revalidatePathMock).toHaveBeenCalledWith(`/rph/${teacherPlan.id}`);
+
+    // No-op when reassigning to the exact same group
+    revalidatePathMock.mockReset();
+    await expect(
+      reassignRphLearningGroup({
+        planId: teacherPlan.id,
+        learningGroupId: targetGroup.id,
+      }),
+    ).resolves.toEqual({ id: teacherPlan.id, learningGroupId: targetGroup.id });
+    expect(
+      await db.auditLog.count({
+        where: { entityId: teacherPlan.id, action: "RPH_PLAN_GROUP_REASSIGNED" },
+      }),
+    ).toBe(1);
+
+    // Rejects foreign-school group or foreign-school plan
+    await expect(
+      reassignRphLearningGroup({
+        planId: teacherPlan.id,
+        learningGroupId: foreignGroupId,
+      }),
+    ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+    await expect(
+      reassignRphLearningGroup({
+        planId: foreignPlanId,
+        learningGroupId: targetGroup.id,
+      }),
+    ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
   });
 
   it("validates status changes against persisted plan content", async () => {

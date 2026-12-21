@@ -6,12 +6,19 @@ const actions = vi.hoisted(() => ({
   duplicateRphPlan: vi.fn(),
   archiveRphPlan: vi.fn(),
   createTeacherLearningObjective: vi.fn(),
+  reassignRphLearningGroup: vi.fn(),
 }));
 vi.mock("../../app/(protected)/rph/plan-actions", () => actions);
 vi.mock("../../lib/core/db", () => ({ db: {} }));
 vi.mock("../../lib/core/school-context", () => ({ requireActiveMembership: vi.fn() }));
 
-import { archivePlan, createObjective, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
+import {
+  archivePlan,
+  createObjective,
+  duplicatePlan,
+  reassignPlanGroup,
+  savePlan,
+} from "../../app/(protected)/rph/workflow-actions";
 import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
 import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph/rph";
 
@@ -105,5 +112,39 @@ describe("RPH workflow feedback", () => {
         description: "",
       }),
     ).toEqual({ ok: false, message: 'Kode tujuan "JD-2" sudah terdaftar.' });
+  });
+
+  it("wraps reassignPlanGroup success and authorization/not-found errors cleanly", async () => {
+    actions.reassignRphLearningGroup.mockResolvedValue({
+      id: "plan-1",
+      learningGroupId: "group-2",
+    });
+    expect(
+      await reassignPlanGroup({ planId: "plan-1", learningGroupId: "group-2" }),
+    ).toEqual({
+      ok: true,
+      value: { id: "plan-1", learningGroupId: "group-2" },
+    });
+
+    actions.reassignRphLearningGroup.mockRejectedValue(
+      new RphAuthorizationError(
+        "RPH_SETTINGS_REQUIRED",
+        "Hanya kepala sekolah yang dapat mengelola pengaturan RPH.",
+      ),
+    );
+    expect(
+      await reassignPlanGroup({ planId: "plan-1", learningGroupId: "group-2" }),
+    ).toEqual({
+      ok: false,
+      message: "Hanya kepala sekolah yang dapat mengelola pengaturan RPH.",
+    });
+
+    actions.reassignRphLearningGroup.mockRejectedValue(new RphRecordNotFoundError());
+    expect(
+      await reassignPlanGroup({ planId: "plan-1", learningGroupId: "missing" }),
+    ).toEqual({
+      ok: false,
+      message: "Data RPH tidak tersedia di sekolah aktif.",
+    });
   });
 });

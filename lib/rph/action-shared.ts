@@ -65,7 +65,9 @@ export async function requireSettingsManager(client: Prisma.TransactionClient = 
 
 export function refreshRph(planId?: string) {
   revalidatePath("/rph");
+  revalidatePath("/rph/new");
   revalidatePath("/rph/settings");
+  revalidatePath("/students/classes");
   revalidatePath("/dashboard");
   if (planId) revalidatePath(`/rph/${planId}`);
 }

@@ -229,7 +229,7 @@ export function SchoolClassForm({
             id={`${id}-group`}
             name="learningGroupId"
           >
-            <option value="">Tidak dihubungkan</option>
+            <option value="">Buat / hubungkan otomatis sesuai nama kelas</option>
             {learningGroups.map((group) => (
               <option key={group.id} value={group.id}>
                 {group.name} ({group.ageBand})

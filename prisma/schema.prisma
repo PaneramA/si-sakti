@@ -331,8 +331,8 @@ model RphPlan {
   objectives           RphPlanObjective[]
   attachments          RphAttachment[]
 
-  @@unique([schoolId, learningGroupId, date, session])
   @@unique([schoolId, id])
+  @@index([schoolId, learningGroupId, date])
   @@index([schoolId, date])
   @@index([creatorMembershipId, date])
   @@index([learningGroupId])

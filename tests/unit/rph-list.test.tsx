@@ -227,4 +227,33 @@ describe("RPH list and group hub", () => {
       scope: "mine",
     });
   });
+
+  it("omits redundant Kelompok table column in single-group mode and uses xl desktop grid breakpoint to avoid tablet clipping", () => {
+    const singleGroupHtml = renderToStaticMarkup(
+      <RphList
+        canManagePlan
+        canManageSettings={false}
+        currentMembershipId="mem-1"
+        filters={{ learningGroupId: "group-1" }}
+        groups={groups}
+        plans={plans}
+      />,
+    );
+    expect(singleGroupHtml).toContain("xl:grid-cols-");
+    expect(singleGroupHtml).not.toContain("md:overflow-hidden");
+    expect(singleGroupHtml).not.toContain('<span class="px-3.5 py-2.5">Kelompok</span>');
+
+    const allGroupsHtml = renderToStaticMarkup(
+      <RphList
+        canManagePlan
+        canManageSettings={false}
+        currentMembershipId="mem-1"
+        filters={{ view: "all" }}
+        groups={groups}
+        plans={plans}
+      />,
+    );
+    expect(allGroupsHtml).toContain('<span class="px-3.5 py-2.5">Kelompok</span>');
+    expect(allGroupsHtml).toContain("Kelompok B");
+  });
 });

@@ -148,4 +148,46 @@ describe("RPH row actions", () => {
     });
     expect(routerMock.refresh).toHaveBeenCalled();
   });
+
+  it("prevents duplicate double-submit while in flight and shows safe error feedback if duplicatePlan rejects", async () => {
+    let resolveDup!: (value: { ok: true; value: { id: string } }) => void;
+    actions.duplicatePlan.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDup = resolve;
+        }),
+    );
+
+    await act(async () =>
+      root.render(
+        <RphRowActions
+          canDuplicate
+          canManageOwn={false}
+          planId="plan-peer-1"
+          status="READY"
+        />,
+      ),
+    );
+
+    const dupBtn = [...container.querySelectorAll("button")].find(
+      (item) => item.textContent === "Duplikat",
+    )!;
+
+    await act(async () => {
+      dupBtn.click();
+      dupBtn.click();
+    });
+    expect(actions.duplicatePlan).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveDup({ ok: true, value: { id: "plan-once" } });
+    });
+    expect(routerMock.push).toHaveBeenCalledTimes(1);
+
+    actions.duplicatePlan.mockRejectedValueOnce(new Error("network down"));
+    await act(async () => {
+      dupBtn.click();
+    });
+    expect(container.textContent).toContain("Tidak dapat menghubungi server");
+  });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type ComponentProps } from "react";
+import { useRef, useState, useTransition, type ComponentProps } from "react";
 
 import { duplicatePlan } from "../../app/(protected)/rph/workflow-actions";
 import type { ObjectiveOption } from "../../lib/rph/objectives";
@@ -49,6 +49,7 @@ export function RphPlanWorkspace({
   canReassignGroup = false,
 }: RphPlanWorkspaceProps) {
   const router = useRouter();
+  const duplicateBusy = useRef(false);
   const [editing, setEditing] = useState(editable && initialEditing);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -71,14 +72,22 @@ export function RphPlanWorkspace({
   }
 
   function handleDuplicate() {
+    if (duplicateBusy.current) return;
+    duplicateBusy.current = true;
     setActionError("");
     startDuplicateTransition(async () => {
-      const result = await duplicatePlan({ planId });
-      if (!result.ok) {
-        setActionError(result.message);
-        return;
+      try {
+        const result = await duplicatePlan({ planId });
+        if (!result.ok) {
+          setActionError(result.message);
+          return;
+        }
+        router.push(`/rph/${encodeURIComponent(result.value.id)}`);
+      } catch {
+        setActionError("Tidak dapat menghubungi server. Silakan coba lagi.");
+      } finally {
+        duplicateBusy.current = false;
       }
-      router.push(`/rph/${encodeURIComponent(result.value.id)}`);
     });
   }
 

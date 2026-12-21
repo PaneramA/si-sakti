@@ -341,13 +341,19 @@ export function RphList({
                   )}
                 </div>
               ) : (
-                <div className="space-y-2.5 md:grid md:grid-cols-[9.5rem_7.5rem_9.5rem_minmax(0,1.6fr)_8.5rem_17.5rem] md:space-y-0 md:overflow-hidden md:rounded-xl md:border md:border-stone-300 md:bg-white md:shadow-xs">
+                <div
+                  className={`space-y-2.5 xl:grid xl:space-y-0 xl:overflow-hidden xl:rounded-xl xl:border xl:border-stone-300 xl:bg-white xl:shadow-xs ${
+                    activeGroup
+                      ? "xl:grid-cols-[9.5rem_9.5rem_minmax(0,1.8fr)_8.25rem_16.5rem]"
+                      : "xl:grid-cols-[9rem_7rem_9rem_minmax(0,1.6fr)_8.25rem_16.5rem]"
+                  }`}
+                >
                   <div
                     aria-hidden="true"
-                    className="hidden border-b border-stone-300 bg-stone-100/90 text-[11px] font-bold uppercase tracking-wider text-stone-700 md:col-span-full md:grid md:grid-cols-subgrid md:divide-x md:divide-stone-300/80"
+                    className="hidden border-b border-stone-300 bg-stone-100/90 text-[11px] font-bold uppercase tracking-wider text-stone-700 xl:col-span-full xl:grid xl:grid-cols-subgrid xl:divide-x xl:divide-stone-300/80"
                   >
                     <span className="px-3.5 py-2.5">Tanggal / sesi</span>
-                    <span className="px-3.5 py-2.5">Kelompok</span>
+                    {!activeGroup && <span className="px-3.5 py-2.5">Kelompok</span>}
                     <span className="px-3.5 py-2.5">Pembuat</span>
                     <span className="px-3.5 py-2.5">Tema / subtema</span>
                     <span className="px-3.5 py-2.5">Status</span>
@@ -359,21 +365,23 @@ export function RphList({
                       plan.creatorMembershipId === currentMembershipId;
                     return (
                       <article
-                        className="relative grid gap-2.5 rounded-xl border border-stone-300 bg-white p-3.5 shadow-xs transition even:md:bg-[#FAF8F5]/80 hover:bg-teal-50/25 md:col-span-full md:grid-cols-subgrid md:gap-0 md:divide-x md:divide-stone-200 md:rounded-none md:border-0 md:border-b md:border-stone-200 last:md:border-b-0 md:p-0 md:shadow-none"
+                        className="relative grid gap-2.5 rounded-xl border border-stone-300 bg-white p-3.5 shadow-xs transition even:xl:bg-[#FAF8F5]/80 hover:bg-teal-50/25 xl:col-span-full xl:grid-cols-subgrid xl:gap-0 xl:divide-x xl:divide-stone-200 xl:rounded-none xl:border-0 xl:border-b xl:border-stone-200 last:xl:border-b-0 xl:p-0 xl:shadow-none"
                         key={plan.id}
                       >
-                        <div className="md:flex md:flex-col md:justify-center md:px-3.5 md:py-2.5">
+                        <div className="xl:flex xl:flex-col xl:justify-center xl:px-3.5 xl:py-2.5">
                           <time className="text-sm font-semibold text-slate-900" dateTime={plan.date}>
                             {formatRphDate(plan.date)}
                           </time>
                           <p className="mt-0.5 text-xs font-medium text-stone-500">{plan.session}</p>
                         </div>
 
-                        <p className="text-xs font-bold text-[#0F5C58] md:flex md:items-center md:px-3.5 md:py-2.5 sm:text-sm">
-                          {plan.learningGroup.name}
-                        </p>
+                        {!activeGroup && (
+                          <p className="text-xs font-bold text-[#0F5C58] xl:flex xl:items-center xl:px-3.5 xl:py-2.5 sm:text-sm">
+                            {plan.learningGroup.name}
+                          </p>
+                        )}
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs md:px-3.5 md:py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs xl:px-3.5 xl:py-2.5">
                           <span className="font-semibold text-slate-800">{plan.creatorName}</span>
                           {isOwner && (
                             <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-[#0F5C58] ring-1 ring-teal-200/80">
@@ -382,7 +390,7 @@ export function RphList({
                           )}
                         </div>
 
-                        <div className="min-w-0 break-words md:flex md:flex-col md:justify-center md:px-3.5 md:py-2.5">
+                        <div className="min-w-0 break-words xl:flex xl:flex-col xl:justify-center xl:px-3.5 xl:py-2.5">
                           <h2 className="text-sm font-bold text-slate-900">
                             {plan.theme || "Tanpa tema"}
                           </h2>
@@ -391,7 +399,7 @@ export function RphList({
                           </p>
                         </div>
 
-                        <div className="md:flex md:items-center md:px-3.5 md:py-2.5">
+                        <div className="xl:flex xl:items-center xl:px-3.5 xl:py-2.5">
                           <span
                             className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusPillClasses[plan.status]}`}
                           >
@@ -399,7 +407,7 @@ export function RphList({
                           </span>
                         </div>
 
-                        <div className="md:flex md:items-center md:px-3.5 md:py-2.5">
+                        <div className="xl:flex xl:items-center xl:px-3.5 xl:py-2.5">
                           <RphRowActions
                             canDuplicate={canManagePlan}
                             canManageOwn={canManagePlan && isOwner}

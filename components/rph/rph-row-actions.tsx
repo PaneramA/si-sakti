@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { archivePlan, duplicatePlan } from "../../app/(protected)/rph/workflow-actions";
 import { RphReassignGroupModal } from "./rph-reassign-group-modal";
@@ -31,6 +31,7 @@ export function RphRowActions({
   groups?: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
+  const busy = useRef(false);
   const [confirmation, setConfirmation] = useState(false);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; failed: boolean } | null>(null);
@@ -38,27 +39,49 @@ export function RphRowActions({
   const detailHref = `/rph/${encodeURIComponent(planId)}`;
 
   function confirmArchive() {
+    if (busy.current) return;
+    busy.current = true;
     setFeedback(null);
     startTransition(async () => {
-      const result = await archivePlan({ planId });
-      if (!result.ok) {
-        setFeedback({ message: result.message, failed: true });
-        return;
+      try {
+        const result = await archivePlan({ planId });
+        if (!result.ok) {
+          setFeedback({ message: result.message, failed: true });
+          return;
+        }
+        setConfirmation(false);
+        setFeedback({ message: "RPH berhasil dihapus dari daftar aktif.", failed: false });
+      } catch {
+        setFeedback({
+          message: "Tidak dapat menghubungi server. Silakan coba lagi.",
+          failed: true,
+        });
+      } finally {
+        busy.current = false;
       }
-      setConfirmation(false);
-      setFeedback({ message: "RPH berhasil dihapus dari daftar aktif.", failed: false });
     });
   }
 
   function handleDuplicate() {
+    if (busy.current) return;
+    busy.current = true;
     setFeedback(null);
     startTransition(async () => {
-      const result = await duplicatePlan({ planId });
-      if (!result.ok) {
-        setFeedback({ message: result.message, failed: true });
-        return;
+      try {
+        const result = await duplicatePlan({ planId });
+        if (!result.ok) {
+          setFeedback({ message: result.message, failed: true });
+          return;
+        }
+        router.push(`/rph/${encodeURIComponent(result.value.id)}`);
+      } catch {
+        setFeedback({
+          message: "Tidak dapat menghubungi server. Silakan coba lagi.",
+          failed: true,
+        });
+      } finally {
+        busy.current = false;
       }
-      router.push(`/rph/${encodeURIComponent(result.value.id)}`);
     });
   }
 

@@ -6,6 +6,7 @@ import {
   type ActiveMembership,
   type ModuleKey,
 } from "./permissions";
+import { requestMembershipSnapshots } from "./request-snapshot";
 import { getSchoolStorageUsage } from "./storage";
 
 export type SchoolDashboardStats = {
@@ -118,6 +119,26 @@ const loadDashboardModel = cache(
 );
 
 export async function getDashboardModel(membership: ActiveMembership) {
+  if (membership.role !== "SUPERUSER") {
+    const snapshot = requestMembershipSnapshots.get(membership);
+    if (snapshot) {
+      const allowedModules =
+        membership.role === "PRINCIPAL"
+          ? [...MODULE_KEYS]
+          : snapshot.permissions
+              .filter(({ level }) => level === "VIEW" || level === "MANAGE")
+              .map(({ module }) => module);
+
+      return {
+        kind: "school" as const,
+        schoolName: snapshot.schoolName,
+        schoolLogoFileId: snapshot.schoolLogoFileId,
+        role: membership.role,
+        allowedModules,
+      };
+    }
+  }
+
   return loadDashboardModel(membership.userId, membership.schoolId, membership.role);
 }
 

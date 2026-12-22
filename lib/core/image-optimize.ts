@@ -3,8 +3,8 @@ const IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // Optimize only raster photos in the browser; never touch DOCX/DOC/PDF archives.
 export async function optimizeImageFileIfNeeded(
   file: File,
-  maxDimension = 1600,
-  quality = 0.82,
+  maxDimension = 1280,
+  quality = 0.76,
 ): Promise<File> {
   if (!IMAGE_MIME_TYPES.has(file.type.toLowerCase()) || typeof document === "undefined") {
     return file;
@@ -30,15 +30,21 @@ export async function optimizeImageFileIfNeeded(
       if (!context) return file;
 
       context.drawImage(image, 0, 0, width, height);
-      const outputType = file.type === "image/png" ? "image/png" : "image/jpeg";
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, outputType, quality),
+        canvas.toBlob(resolve, "image/webp", quality),
       );
-      if (!blob || blob.size >= file.size) return file;
+      if (!blob || blob.type !== "image/webp") return file;
 
-      const extension = outputType === "image/png" ? ".png" : ".jpg";
-      const baseName = file.name.replace(/\.[^.]+$/, "");
-      return new File([blob], `${baseName}${extension}`, { type: outputType });
+      const isAlreadyWebp = file.type.toLowerCase() === "image/webp";
+      if (isAlreadyWebp && scale === 1 && blob.size >= file.size) {
+        return file;
+      }
+
+      const baseName = file.name.replace(/\.[^/.]+$/, "");
+      return new File([blob], `${baseName || "foto"}.webp`, {
+        type: "image/webp",
+        lastModified: file.lastModified,
+      });
     } finally {
       URL.revokeObjectURL(objectUrl);
     }

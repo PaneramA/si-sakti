@@ -27,18 +27,20 @@ export default async function RphPlanPage({
       mainActivities: plan.mainActivities, mainActivityItems: plan.mainActivityItems,
       closing: plan.closing, closingItems: plan.closingItems,
       materials: plan.materials,
-      assessmentFocus: plan.assessmentFocus, assessmentTechniques: plan.assessmentTechniques, status: plan.status,
+      assessmentFocus: plan.assessmentFocus, assessmentTechniques: plan.assessmentTechniques,
+      status: plan.status === "ARCHIVED" ? "READY" : plan.status,
       reflectionSuccess: plan.reflectionSuccess, reflectionResponse: plan.reflectionResponse, reflectionFollowUp: plan.reflectionFollowUp,
       objectiveIds: plan.objectives.map(({ objective }) => objective.id),
       objectives: plan.objectives.map(({ objective }) => ({ id: objective.id, code: objective.code, title: objective.title })),
     };
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-    const initialAttachments = (plan.attachments ?? []).map(({ id, file }) => ({
+    const initialAttachments = (plan.attachments ?? []).map(({ id, inlineActivity, file }) => ({
       id,
       fileId: file.id,
       originalName: file.originalName,
       mimeType: file.mimeType,
       sizeBytes: file.sizeBytes,
+      inlineActivity,
     }));
     const editable = data.canEditPlan && plan.status !== "ARCHIVED";
     const openInEditMode = resolvedSearch.edit === "1";
@@ -54,6 +56,7 @@ export default async function RphPlanPage({
           </nav>
 
           <RphPlanWorkspace
+            actorMembershipId={data.access?.membershipId}
             canDuplicate={Boolean(data.access?.canManagePlan)}
             canReassignGroup={Boolean(data.access?.canManageSettings)}
             editable={editable}
@@ -65,6 +68,8 @@ export default async function RphPlanPage({
             letterhead={data.letterhead ?? null}
             objectives={data.objectives}
             planId={plan.id}
+            schoolId={data.access?.membership?.schoolId}
+            serverUpdatedAt={plan.updatedAt ? plan.updatedAt.toISOString() : undefined}
             templates={data.templates}
             today={today}
             view={view}

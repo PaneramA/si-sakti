@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { FileScope } from "@prisma/client";
+import type { FileScope, Prisma } from "@prisma/client";
 
 import { db } from "./db";
 
@@ -177,4 +177,55 @@ export async function readSchoolFileBuffer(storageKey: string): Promise<Buffer> 
   const fullPath = resolveSafeStoragePath(storageKey);
   await stat(/*turbopackIgnore: true*/ fullPath);
   return readFile(/*turbopackIgnore: true*/ fullPath);
+}
+
+/**
+ * Deletes FileAsset rows inside `tx` for unreferenced RPH attachments and returns
+ * their storage keys so disk unlinks happen only after DB commit succeeds.
+ */
+export async function deleteUnreferencedStorageFiles(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  candidateFileIds: string[],
+): Promise<string[]> {
+  const uniqueIds = Array.from(
+    new Set(candidateFileIds.map((id) => id.trim()).filter(Boolean)),
+  );
+  if (uniqueIds.length === 0) return [];
+
+  const unreferenced = await tx.fileAsset.findMany({
+    where: {
+      schoolId,
+      id: { in: uniqueIds },
+      scope: "RPH_ATTACHMENT",
+      rphAttachments: { none: {} },
+      cashTransactions: { none: {} },
+      inventoryItems: { none: {} },
+      schoolLogos: { none: {} },
+    },
+    select: { id: true, storageKey: true },
+  });
+
+  if (unreferenced.length === 0) return [];
+
+  await tx.fileAsset.deleteMany({
+    where: {
+      schoolId,
+      id: { in: unreferenced.map(({ id }) => id) },
+    },
+  });
+
+  return unreferenced.map(({ storageKey }) => storageKey);
+}
+
+export async function unlinkStorageFiles(storageKeys: string[]): Promise<void> {
+  const uniqueKeys = Array.from(new Set(storageKeys.filter(Boolean)));
+  for (const key of uniqueKeys) {
+    try {
+      const fullPath = resolveSafeStoragePath(key);
+      await unlink(/*turbopackIgnore: true*/ fullPath);
+    } catch {
+      // Ignore already-removed files or invalid paths after DB commit
+    }
+  }
 }

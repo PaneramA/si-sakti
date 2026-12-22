@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 import { db } from "../../lib/core/db";
+import { unlinkStorageFiles } from "../../lib/core/storage";
 
 test.use({ actionTimeout: 15_000, navigationTimeout: 30_000 });
 
@@ -17,10 +18,15 @@ async function signIn(page: Page, email: string, password: string) {
 async function expectReadOnly(page: Page) {
   await expect(page.getByRole("region", { name: "Editor RPH" })).toHaveCount(0);
   await expect(page.getByRole("button", {
-    name: /Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Duplikat|Arsipkan RPH/,
+    name: /Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Duplikat|Hapus RPH/,
   })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Buat RPH", exact: true })).toHaveCount(0);
 }
+
+const tinyPngBuffer = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 
 for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 }]) {
   test(`RPH settings and teacher lifecycle remain accessible at ${viewport.width}px`, async ({ page, browser }) => {
@@ -186,6 +192,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
           .click();
       }
       await editor.getByLabel("Uraian Kegiatan inti 1").fill("Anak bergiliran menanam dan menyiram bibit.");
+      await editor.getByLabel("Unggah foto Kegiatan inti 1").setInputFiles({
+        name: "alat-kebun.png",
+        mimeType: "image/png",
+        buffer: tinyPngBuffer,
+      });
+      await expect(editor.getByRole("img", { name: "Foto Kegiatan inti 1" })).toBeVisible();
       await editor.getByRole("group", { name: "Kegiatan inti", exact: true }).getByRole("button", { name: "Tambah baris" }).click();
       await editor.getByLabel("Jam Kegiatan inti 2").selectOption("08:45");
       await editor.getByLabel("Uraian Kegiatan inti 2").fill("Membereskan peralatan berkebun.");
@@ -212,6 +224,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
       await editor.getByRole("button", { name: "Simpan draf", exact: true }).click();
       await expect(teacherPage).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
+      await expect(teacherPage.getByText(/Lampiran & foto RPH/)).toBeVisible();
       const detailUrl = teacherPage.url();
       const detail = teacherPage.getByRole("article");
       if (viewport.width < 1280) {
@@ -251,6 +264,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(detail.getByText("07:30", { exact: true })).toBeVisible();
       await expect(detail.getByText("08:45", { exact: true })).toBeVisible();
       await expect(detail.getByText("Membereskan peralatan berkebun.", { exact: true })).toBeVisible();
+      await expect(detail.getByRole("img", { name: /Dokumentasi 2\. Kegiatan inti 1/ })).toBeVisible();
+      const uploadedWebp = await db.fileAsset.findFirst({
+        where: { schoolId: school.id, originalName: "alat-kebun.webp", mimeType: "image/webp" },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, mimeType: true },
+      });
+      expect(uploadedWebp).toMatchObject({ mimeType: "image/webp" });
 
       // Verify RPH Group Hub opens first, leads into group RPH list with creator & Duplikat, and READY opens preview first
       await teacherPage.goto("/rph");
@@ -376,13 +396,67 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
           .click();
       }
       await expect(teacherPage.getByRole("article").getByText("Draf", { exact: true })).toBeVisible();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Edit RPH", exact: true })
+          .click();
+      }
+      await teacherPage.getByRole("button", { name: /Kegiatan/ }).click();
+      if (viewport.width < 640) {
+        await teacherPage
+          .getByRole("group", { name: "Subbagian kegiatan RPH" })
+          .getByRole("button", { name: /Inti/ })
+          .click();
+      }
+      await expect(teacherPage.getByRole("img", { name: "Foto Kegiatan inti 1" })).toBeVisible();
+
+      // Move duplicated plan to Trash -> restore from /rph/trash -> trash again & permanently delete
+      await teacherPage.locator("details summary", { hasText: "Opsi lanjutan" }).click();
+      await teacherPage.getByRole("button", { name: "Hapus RPH", exact: true }).click();
+      await teacherPage.getByRole("button", { name: "Ya, hapus", exact: true }).click();
+      await expect(teacherPage).toHaveURL(/\/rph$/);
+
+      await teacherPage.getByRole("link", { name: /Tempat Sampah/ }).click();
+      await expect(teacherPage).toHaveURL(/\/rph\/trash$/);
+      const trashedCard = teacherPage.getByRole("article").filter({ has: teacherPage.getByRole("heading", { name: theme, exact: true }) }).first();
+      await expect(trashedCard).toBeVisible();
+      await expect(trashedCard).toContainText(/Sisa \d+ hari/);
+      await trashedCard.getByRole("button", { name: "Pulihkan", exact: true }).click();
+      await expect(trashedCard).toHaveCount(0);
+
+      await teacherPage.goto("/rph?scope=mine");
+      const restoredCard = teacherPage
+        .getByRole("article")
+        .filter({ has: teacherPage.getByRole("heading", { name: theme, exact: true }) })
+        .filter({ hasText: "Draf" });
+      await expect(restoredCard).toBeVisible();
+      await restoredCard.getByRole("button", { name: "Hapus", exact: true }).click();
+      await restoredCard.getByRole("button", { name: "Ya, hapus", exact: true }).click();
+      await expect(restoredCard).toHaveCount(0);
+
+      await teacherPage.goto("/rph/trash");
+      const trashAgainCard = teacherPage.getByRole("article").filter({ has: teacherPage.getByRole("heading", { name: theme, exact: true }) }).first();
+      await trashAgainCard.getByRole("button", { name: "Hapus permanen", exact: true }).click();
+      await trashAgainCard.getByRole("button", { name: "Ya, hapus permanen", exact: true }).click();
+      await expect(trashAgainCard).toHaveCount(0);
+
+      // Original plan's shared WebP image must remain readable after deleting the duplicate copy
+      const stillReadable = await teacherPage.request.get(`/api/files/${uploadedWebp!.id}`);
+      expect(stillReadable.status()).toBe(200);
     } finally {
       const plans = await db.rphPlan.findMany({ where: { schoolId: school.id, session }, select: { id: true } });
       const groups = await db.learningGroup.findMany({ where: { schoolId: school.id, name: groupName }, select: { id: true } });
       const objectives = await db.learningObjective.findMany({ where: { schoolId: school.id, title: { in: [objectiveTitle, `Tujuan Guru E2E ${suffix}`] } }, select: { id: true } });
       const templates = await db.rphTemplate.findMany({ where: { schoolId: school.id, name: templateName }, select: { id: true } });
+      const attachments = await db.rphAttachment.findMany({
+        where: { schoolId: school.id, planId: { in: plans.map(({ id }) => id) } },
+        select: { fileId: true, file: { select: { storageKey: true } } },
+      });
       await db.auditLog.deleteMany({ where: { schoolId: school.id, entityId: { in: [...plans, ...groups, ...objectives, ...templates].map(({ id }) => id) } } });
       await db.rphPlan.deleteMany({ where: { id: { in: plans.map(({ id }) => id) } } });
+      await db.fileAsset.deleteMany({ where: { schoolId: school.id, id: { in: attachments.map(({ fileId }) => fileId) } } });
+      await unlinkStorageFiles(attachments.map(({ file }) => file.storageKey));
       await db.rphTemplate.deleteMany({ where: { id: { in: templates.map(({ id }) => id) } } });
       await db.learningObjective.deleteMany({ where: { id: { in: objectives.map(({ id }) => id) } } });
       await db.learningGroup.deleteMany({ where: { id: { in: groups.map(({ id }) => id) } } });
@@ -442,3 +516,33 @@ for (const level of ["VIEW", "NONE"] as const) {
     }
   });
 }
+
+test("auto-draft protects offline local edits and syncs to PostgreSQL on reconnect", async ({ context, page }) => {
+  const suffix = randomUUID();
+  const autoTheme = `Offline AutoDraft ${suffix}`;
+  let createdPlanId: string | undefined;
+
+  try {
+    await signIn(page, "teacher@tk-ceria.test", "SandiGuru123!");
+    await page.goto("/rph/new");
+    const editor = page.getByRole("region", { name: "Editor RPH" });
+    await expect(editor.getByLabel("Tema", { exact: true })).toBeVisible();
+
+    await context.setOffline(true);
+    await editor.getByLabel("Tema", { exact: true }).fill(autoTheme);
+    await expect(editor.getByText("Offline — tersimpan di perangkat", { exact: true })).toBeVisible();
+
+    await context.setOffline(false);
+    await expect(page).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
+    createdPlanId = page.url().split("/").pop();
+    await expect(editor.getByText("Tersimpan otomatis", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(editor.getByLabel("Tema", { exact: true })).toHaveValue(autoTheme);
+  } finally {
+    if (createdPlanId) {
+      await db.auditLog.deleteMany({ where: { entityId: createdPlanId } });
+      await db.rphPlan.deleteMany({ where: { id: createdPlanId } });
+    }
+  }
+});

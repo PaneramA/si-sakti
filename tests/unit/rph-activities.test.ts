@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_TIME_OPTIONS,
   activityListSchema,
+  collectActivityImageFileIds,
   formatActivityItemsToText,
   normalizeActivityInput,
   parseActivityTextToItems,
@@ -115,5 +116,29 @@ describe("RPH timed activities helper", () => {
       items: [],
       text: "",
     });
+  });
+
+  it("retains imageFileId on photo rows, permits photo-only draft rows, and excludes IDs from plain text", () => {
+    const parsed = activityListSchema.parse([
+      { time: "", activity: "", imageFileId: "file-photo-1" },
+      { time: "08:30", activity: "  Menggambar kebun  ", imageFileId: "file-photo-2" },
+      { time: "", activity: "", imageFileId: "   " },
+    ]);
+
+    expect(parsed).toEqual([
+      { time: "", activity: "", imageFileId: "file-photo-1" },
+      { time: "08:30", activity: "Menggambar kebun", imageFileId: "file-photo-2" },
+    ]);
+
+    expect(formatActivityItemsToText(parsed)).toBe("08:30 — Menggambar kebun");
+    expect(collectActivityImageFileIds(parsed)).toEqual(["file-photo-1", "file-photo-2"]);
+
+    expect(() =>
+      activityListSchema.parse([{ time: "08:30", activity: "   " }]),
+    ).toThrow(/Isi uraian kegiatan untuk baris yang memiliki jam/);
+
+    expect(
+      resolveActivityItems([{ time: "", activity: "", imageFileId: "file-photo-1" }], ""),
+    ).toEqual([{ time: "", activity: "", imageFileId: "file-photo-1" }]);
   });
 });

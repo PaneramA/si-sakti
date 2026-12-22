@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+// @vitest-environment node
+import { access, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,16 +10,21 @@ const { requireSessionMock } = vi.hoisted(() => ({
 
 vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 
+import { POST as uploadFileRoute } from "../../app/api/files/route";
 import { DELETE as deleteFileRoute, GET as getFileRoute } from "../../app/api/files/[id]/route";
 import { db } from "../../lib/core/db";
-import { persistSchoolFile } from "../../lib/core/storage";
+import { persistSchoolFile, resolveSafeStoragePath } from "../../lib/core/storage";
 import {
+  countTrashedRphPlans,
   getRphAccess,
   getRphEditorData,
   getRphSettingsData,
   listRphGroups,
   listRphGroupsWithStats,
   listRphPlans,
+  listTrashedRphPlans,
+  purgeExpiredTrashedRphPlans,
+  RPH_TRASH_RETENTION_DAYS,
 } from "../../lib/rph/rph";
 
 describe("RPH query isolation", () => {
@@ -244,7 +250,6 @@ describe("RPH query isolation", () => {
         draftCount: 0,
         readyCount: 0,
         doneCount: 0,
-        archivedCount: 0,
       },
       {
         id: groupAId,
@@ -254,7 +259,6 @@ describe("RPH query isolation", () => {
         draftCount: 1,
         readyCount: 1,
         doneCount: 0,
-        archivedCount: 0,
       },
     ]);
   });
@@ -344,6 +348,136 @@ describe("RPH query isolation", () => {
     }
   });
 
+  it("uploads inlineActivity WebP files, isolates trashed plan attachments, and unlinks disk bytes only when all plan references are removed", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-refcount-files-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
+
+    try {
+      actAs(teacherA);
+      const formData = new FormData();
+      formData.set("scope", "RPH_ATTACHMENT");
+      formData.set("planId", planAId);
+      formData.set("inlineActivity", "1");
+      formData.set(
+        "file",
+        new File([Buffer.from("RIFFxxxxWEBPVP8 ")], "kegiatan-inti.webp", {
+          type: "image/webp",
+        }),
+      );
+
+      const uploadResponse = await uploadFileRoute(
+        new Request("http://localhost/api/files", { method: "POST", body: formData }),
+      );
+      expect(uploadResponse.status).toBe(201);
+      const uploadedJson = (await uploadResponse.json()) as { file: { id: string } };
+      const fileId = uploadedJson.file.id;
+
+      const attachmentRow = await db.rphAttachment.findFirstOrThrow({
+        where: { schoolId: schoolAId, planId: planAId, fileId },
+        include: { file: { select: { storageKey: true } } },
+      });
+      expect(attachmentRow.inlineActivity).toBe(true);
+      const diskPath = resolveSafeStoragePath(attachmentRow.file.storageKey);
+
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        data: {
+          mainActivityItems: [{ time: "08:00", activity: "Eksperimen", imageFileId: fileId }],
+          mainActivities: "08:00 — Eksperimen",
+        },
+      });
+
+      // Simulate duplicated plan referencing the same shared FileAsset
+      const copiedPlan = await plan(
+        schoolAId,
+        groupAId,
+        teacherA.membershipId,
+        "2026-10-05",
+        "Siang",
+        "Salinan Foto",
+      );
+      await db.rphAttachment.create({
+        data: { schoolId: schoolAId, planId: copiedPlan.id, fileId, inlineActivity: true },
+      });
+
+      // Deleting from active planAId scrubs imageFileId from planAId while keeping copiedPlan + FileAsset + disk file intact
+      const deleteFromPlanA = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${fileId}?planId=${planAId}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(deleteFromPlanA.status).toBe(200);
+      const scrubbedPlanA = await db.rphPlan.findUniqueOrThrow({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        select: { mainActivityItems: true },
+      });
+      expect(scrubbedPlanA.mainActivityItems).toEqual([{ time: "08:00", activity: "Eksperimen" }]);
+      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).not.toBeNull();
+      await expect(access(diskPath)).resolves.toBeUndefined();
+
+      // Reading while copiedPlan is active remains 200; trashing copiedPlan makes trashed-only GET 404
+      const readWhileCopyActive = await getFileRoute(
+        new Request(`http://localhost/api/files/${fileId}`),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(readWhileCopyActive.status).toBe(200);
+
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: copiedPlan.id } },
+        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+      });
+      const readWhenOnlyTrashed = await getFileRoute(
+        new Request(`http://localhost/api/files/${fileId}`),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(readWhenOnlyTrashed.status).toBe(404);
+
+      // Upload to trashed plan must be rejected cleanly
+      const trashedUploadForm = new FormData();
+      trashedUploadForm.set("scope", "RPH_ATTACHMENT");
+      trashedUploadForm.set("planId", copiedPlan.id);
+      trashedUploadForm.set(
+        "file",
+        new File([Buffer.from("RIFFxxxxWEBPVP8 ")], "ditolak.webp", {
+          type: "image/webp",
+        }),
+      );
+      const trashedUploadRes = await uploadFileRoute(
+        new Request("http://localhost/api/files", {
+          method: "POST",
+          body: trashedUploadForm,
+        }),
+      );
+      expect(trashedUploadRes.status).toBe(400);
+
+      // Restore copiedPlan and delete its attachment -> now refcount is zero, removing FileAsset and disk bytes
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: copiedPlan.id } },
+        data: { trashedAt: null, previousStatus: null },
+      });
+      const deleteFromCopy = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${fileId}?planId=${copiedPlan.id}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(deleteFromCopy.status).toBe(200);
+      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).toBeNull();
+      await expect(access(diskPath)).rejects.toThrow();
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
+      await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("returns only active-school settings to a principal and rejects teachers", async () => {
     await db.learningObjective.createMany({
       data: [
@@ -372,5 +506,111 @@ describe("RPH query isolation", () => {
     expect(settings.groups.map(({ id }) => id)).toContain(groupAId);
     expect(settings.groups.every(({ schoolId }) => schoolId === schoolAId)).toBe(true);
     expect(settings.objectives.map(({ code }) => code)).toEqual(["A-01"]);
+  });
+
+  it("excludes trashed plans from active queries, scopes trash visibility by role, and auto-purges expired trash after 30 days", async () => {
+    expect(RPH_TRASH_RETENTION_DAYS).toBe(30);
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-trash-purge-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
+
+    try {
+      const now = new Date("2026-12-22T00:00:00.000Z");
+      const expiredAt = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000);
+      const recentAt = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+
+      const expiredOwnFile = await persistSchoolFile({
+        schoolId: schoolAId,
+        uploaderMembershipId: teacherA.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "expired.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 expired"),
+      });
+      const sharedFile = await persistSchoolFile({
+        schoolId: schoolAId,
+        uploaderMembershipId: teacherA.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "shared.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 shared"),
+      });
+
+      const [expiredAssetRow, sharedAssetRow] = await Promise.all([
+        db.fileAsset.findUniqueOrThrow({
+          where: { id: expiredOwnFile.id },
+          select: { storageKey: true },
+        }),
+        db.fileAsset.findUniqueOrThrow({
+          where: { id: sharedFile.id },
+          select: { storageKey: true },
+        }),
+      ]);
+
+      const expiredTeacherPlan = await plan(
+        schoolAId,
+        groupAId,
+        teacherA.membershipId,
+        "2026-10-10",
+        "Pagi",
+        "RPH Kedaluwarsa",
+      );
+      await db.rphAttachment.createMany({
+        data: [
+          { schoolId: schoolAId, planId: expiredTeacherPlan.id, fileId: expiredOwnFile.id, inlineActivity: true },
+          { schoolId: schoolAId, planId: expiredTeacherPlan.id, fileId: sharedFile.id, inlineActivity: true },
+          { schoolId: schoolAId, planId: planAId, fileId: sharedFile.id, inlineActivity: true },
+        ],
+      });
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: expiredTeacherPlan.id } },
+        data: { trashedAt: expiredAt, previousStatus: "READY" },
+      });
+
+      // Keep otherTeacherA plan in recent trash (5 days old)
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: otherPlanAId } },
+        data: { trashedAt: recentAt, previousStatus: "READY" },
+      });
+
+      // VIEW-only or peer teacher cannot see peer's recent trash; principal sees school trash before expiry
+      actAs(principalA);
+      const beforePurgePrincipal = await listTrashedRphPlans();
+      expect(beforePurgePrincipal.map((p) => p.id)).toContain(otherPlanAId);
+      expect(beforePurgePrincipal.find((p) => p.id === otherPlanAId)?.daysRemaining).toBeGreaterThanOrEqual(24);
+      expect(beforePurgePrincipal.map((p) => p.id)).not.toContain(planBId);
+      // Expired plan was already auto-purged when listing trash
+      expect(beforePurgePrincipal.map((p) => p.id)).not.toContain(expiredTeacherPlan.id);
+      expect(await db.rphPlan.findUnique({ where: { id: expiredTeacherPlan.id } })).toBeNull();
+      // Orphaned expired disk file removed, shared disk file preserved!
+      expect(await db.fileAsset.findUnique({ where: { id: expiredOwnFile.id } })).toBeNull();
+      await expect(access(resolveSafeStoragePath(expiredAssetRow.storageKey))).rejects.toThrow();
+      expect(await db.fileAsset.findUnique({ where: { id: sharedFile.id } })).not.toBeNull();
+      await expect(access(resolveSafeStoragePath(sharedAssetRow.storageKey))).resolves.toBeUndefined();
+
+      // teacherA sees 0 trashed plans now (their expired one purged; peer's recent trash hidden from teacherA)
+      actAs(teacherA);
+      expect(await countTrashedRphPlans()).toBe(0);
+      expect(await listTrashedRphPlans()).toEqual([]);
+
+      // Move planAId to recent trash -> active list & group hub omit trashed plans
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+      });
+      expect(await listRphPlans()).toEqual([]);
+      expect(await countTrashedRphPlans()).toBe(1);
+      await expect(getRphEditorData(planAId)).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+      expect(await purgeExpiredTrashedRphPlans(schoolAId)).toBe(0);
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
+      await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

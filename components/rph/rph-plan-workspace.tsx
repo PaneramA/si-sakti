@@ -30,6 +30,9 @@ type RphPlanWorkspaceProps = {
   initialEditing: boolean;
   canDuplicate?: boolean;
   canReassignGroup?: boolean;
+  schoolId?: string;
+  actorMembershipId?: string;
+  serverUpdatedAt?: string;
 };
 
 export function RphPlanWorkspace({
@@ -47,6 +50,9 @@ export function RphPlanWorkspace({
   initialEditing,
   canDuplicate = false,
   canReassignGroup = false,
+  schoolId,
+  actorMembershipId,
+  serverUpdatedAt,
 }: RphPlanWorkspaceProps) {
   const router = useRouter();
   const duplicateBusy = useRef(false);
@@ -171,10 +177,13 @@ export function RphPlanWorkspace({
         >
           {showEditor && (
             <RphEditor
+              actorMembershipId={actorMembershipId}
               groups={groups}
               key={planId}
               objectives={objectives}
               plan={editorPlan}
+              schoolId={schoolId}
+              serverUpdatedAt={serverUpdatedAt}
               templates={templates}
               today={today}
             />

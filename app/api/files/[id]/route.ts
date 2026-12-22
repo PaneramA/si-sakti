@@ -12,55 +12,112 @@ import {
   requireInventoryContext,
 } from "@/lib/inventory/inventory";
 import { RphAuthorizationError, requireRphContext } from "@/lib/rph/rph";
+import {
+  formatActivityItemsToText,
+  resolveActivityItems,
+} from "@/lib/rph/activities";
 import { requireActiveMembership } from "@/lib/core/school-context";
-import { readSchoolFileBuffer, sanitizeFileName } from "@/lib/core/storage";
+import {
+  deleteUnreferencedStorageFiles,
+  readSchoolFileBuffer,
+  sanitizeFileName,
+  unlinkStorageFiles,
+} from "@/lib/core/storage";
+
+type FileAttachmentAccessRow = {
+  plan: {
+    id?: string;
+    creatorMembershipId: string;
+    status: string;
+    trashedAt?: Date | null;
+  };
+};
+
+type AccessOutcome =
+  | { status: "allowed"; rphMembershipId?: string }
+  | { status: "forbidden" }
+  | { status: "not_found" };
+
+function getRequestedPlanId(request: Request): string | null {
+  try {
+    const raw = new URL(request.url).searchParams.get("planId")?.trim();
+    return raw ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 async function authorizeFileAccess(
   file: {
     id: string;
     schoolId: string;
     scope: FileScope;
-    rphAttachments: Array<{
-      plan: { creatorMembershipId: string; status: string };
-    }>;
+    rphAttachments: FileAttachmentAccessRow[];
   },
   mode: "read" | "delete",
   role: string,
-) {
+  requestedPlanId: string | null,
+): Promise<AccessOutcome> {
   if (file.scope === "SCHOOL_LOGO") {
-    return mode === "read" ? true : role === "PRINCIPAL";
+    return mode === "read" || role === "PRINCIPAL"
+      ? { status: "allowed" }
+      : { status: "forbidden" };
   }
 
   if (file.scope === "RPH_ATTACHMENT") {
     const ctx = await requireRphContext();
-    const attachment = file.rphAttachments[0];
-    if (!attachment) return false;
-    if (mode === "read") {
-      return true;
-    }
-    return (
-      ctx.canManagePlan &&
-      attachment.plan.creatorMembershipId === ctx.membershipId &&
-      attachment.plan.status !== "ARCHIVED"
+    const activeAttachments = file.rphAttachments.filter(
+      (att) => !att.plan.trashedAt && att.plan.status !== "ARCHIVED",
     );
+
+    if (requestedPlanId) {
+      const target = activeAttachments.find(
+        (att) => att.plan.id === requestedPlanId,
+      );
+      if (!target) return { status: "not_found" };
+      if (mode === "read") return { status: "allowed", rphMembershipId: ctx.membershipId };
+      return ctx.canManagePlan && target.plan.creatorMembershipId === ctx.membershipId
+        ? { status: "allowed", rphMembershipId: ctx.membershipId }
+        : { status: "forbidden" };
+    }
+
+    if (activeAttachments.length === 0) {
+      return { status: "not_found" };
+    }
+    if (mode === "read") {
+      return { status: "allowed", rphMembershipId: ctx.membershipId };
+    }
+    const ownsAtLeastOne =
+      ctx.canManagePlan &&
+      activeAttachments.some(
+        (att) => att.plan.creatorMembershipId === ctx.membershipId,
+      );
+    return ownsAtLeastOne
+      ? { status: "allowed", rphMembershipId: ctx.membershipId }
+      : { status: "forbidden" };
   }
 
   if (file.scope === "FINANCE_RECEIPT_PROOF") {
     const ctx = await requireFinanceContext();
-    return mode === "read" ? true : ctx.canManageFinance;
+    return mode === "read" || ctx.canManageFinance
+      ? { status: "allowed" }
+      : { status: "forbidden" };
   }
 
   const ctx = await requireInventoryContext();
-  return mode === "read" ? true : ctx.canManageInventory;
+  return mode === "read" || ctx.canManageInventory
+    ? { status: "allowed" }
+    : { status: "forbidden" };
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const membership = await requireActiveMembership();
     const { id } = await params;
+    const requestedPlanId = getRequestedPlanId(request);
 
     const file = await db.fileAsset.findFirst({
       where: { id, schoolId: membership.schoolId, archivedAt: null },
@@ -72,9 +129,15 @@ export async function GET(
         mimeType: true,
         storageKey: true,
         rphAttachments: {
-          take: 1,
           select: {
-            plan: { select: { creatorMembershipId: true, status: true } },
+            plan: {
+              select: {
+                id: true,
+                creatorMembershipId: true,
+                status: true,
+                trashedAt: true,
+              },
+            },
           },
         },
       },
@@ -84,8 +147,11 @@ export async function GET(
       return NextResponse.json({ error: "Berkas tidak ditemukan." }, { status: 404 });
     }
 
-    const allowed = await authorizeFileAccess(file, "read", membership.role);
-    if (!allowed) {
+    const access = await authorizeFileAccess(file, "read", membership.role, requestedPlanId);
+    if (access.status === "not_found") {
+      return NextResponse.json({ error: "Berkas tidak ditemukan." }, { status: 404 });
+    }
+    if (access.status === "forbidden") {
       return NextResponse.json({ error: "Akses berkas ditolak." }, { status: 403 });
     }
 
@@ -118,12 +184,13 @@ export async function GET(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const membership = await requireActiveMembership();
     const { id } = await params;
+    const requestedPlanId = getRequestedPlanId(request);
 
     const file = await db.fileAsset.findFirst({
       where: { id, schoolId: membership.schoolId, archivedAt: null },
@@ -132,9 +199,15 @@ export async function DELETE(
         schoolId: true,
         scope: true,
         rphAttachments: {
-          take: 1,
           select: {
-            plan: { select: { creatorMembershipId: true, status: true } },
+            plan: {
+              select: {
+                id: true,
+                creatorMembershipId: true,
+                status: true,
+                trashedAt: true,
+              },
+            },
           },
         },
       },
@@ -144,12 +217,107 @@ export async function DELETE(
       return NextResponse.json({ error: "Berkas tidak ditemukan." }, { status: 404 });
     }
 
-    const allowed = await authorizeFileAccess(file, "delete", membership.role);
-    if (!allowed) {
+    const access = await authorizeFileAccess(
+      file,
+      "delete",
+      membership.role,
+      requestedPlanId,
+    );
+    if (access.status === "not_found") {
+      return NextResponse.json({ error: "Berkas tidak ditemukan." }, { status: 404 });
+    }
+    if (access.status === "forbidden") {
       return NextResponse.json({ error: "Tidak berhak menghapus berkas ini." }, { status: 403 });
     }
 
-    await db.$transaction(async (tx) => {
+    const storageKeysToUnlink = await db.$transaction(async (tx) => {
+      if (file.scope === "RPH_ATTACHMENT" && access.rphMembershipId) {
+        const attachmentWhere = {
+          schoolId: membership.schoolId,
+          fileId: file.id,
+          ...(requestedPlanId ? { planId: requestedPlanId } : {}),
+          plan: {
+            creatorMembershipId: access.rphMembershipId,
+            trashedAt: null,
+            status: { not: "ARCHIVED" as const },
+          },
+        };
+        const targetLinks = await tx.rphAttachment.findMany({
+          where: attachmentWhere,
+          select: { planId: true, inlineActivity: true },
+        });
+
+        await tx.rphAttachment.deleteMany({
+          where: attachmentWhere,
+        });
+
+        const affectedPlanIds = Array.from(
+          new Set(
+            targetLinks
+              .filter((link) => link.inlineActivity)
+              .map((link) => link.planId),
+          ),
+        );
+        if (affectedPlanIds.length > 0) {
+          const affectedPlans = await tx.rphPlan.findMany({
+            where: { schoolId: membership.schoolId, id: { in: affectedPlanIds } },
+            select: { id: true, mainActivities: true, mainActivityItems: true },
+          });
+          for (const affectedPlan of affectedPlans) {
+            const currentItems = resolveActivityItems(
+              affectedPlan.mainActivityItems,
+              affectedPlan.mainActivities,
+            );
+            const cleanedItems = currentItems
+              .map((item) => {
+                if (item.imageFileId !== file.id) return item;
+                return { time: item.time, activity: item.activity };
+              })
+              .filter(
+                (item) =>
+                  item.time !== "" ||
+                  item.activity !== "" ||
+                  Boolean(item.imageFileId),
+              );
+            await tx.rphPlan.update({
+              where: {
+                schoolId_id: {
+                  schoolId: membership.schoolId,
+                  id: affectedPlan.id,
+                },
+              },
+              data: {
+                mainActivityItems: cleanedItems,
+                mainActivities: formatActivityItemsToText(cleanedItems),
+              },
+            });
+          }
+        }
+
+        const deletedKeys = await deleteUnreferencedStorageFiles(
+          tx,
+          membership.schoolId,
+          [file.id],
+        );
+
+        await recordAudit(
+          {
+            actorUserId: membership.userId,
+            schoolId: membership.schoolId,
+            action: deletedKeys.length > 0 ? "FILE_DELETED" : "RPH_ATTACHMENT_REMOVED",
+            entityType: "FileAsset",
+            entityId: file.id,
+            metadata: {
+              scope: file.scope,
+              ...(requestedPlanId ? { planId: requestedPlanId } : {}),
+            },
+          },
+          tx,
+        );
+
+        return deletedKeys;
+      }
+
       await tx.rphAttachment.deleteMany({
         where: { schoolId: membership.schoolId, fileId: file.id },
       });
@@ -172,7 +340,10 @@ export async function DELETE(
         },
         tx,
       );
+      return [];
     });
+
+    await unlinkStorageFiles(storageKeysToUnlink);
 
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -183,6 +354,6 @@ export async function DELETE(
     ) {
       return NextResponse.json({ error: error.message }, { status: 403 });
     }
-    return NextResponse.json({ error: "Berkas gagal diarsipkan." }, { status: 500 });
+    return NextResponse.json({ error: "Berkas gagal dihapus." }, { status: 500 });
   }
 }

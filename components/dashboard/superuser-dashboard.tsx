@@ -34,6 +34,9 @@ const auditLabels: Record<string, string> = {
   INVENTORY_ITEM_UPDATED: "Barang inventaris diperbarui",
   INVENTORY_MAINTENANCE_RECORDED: "Perawatan inventaris dicatat",
   RPH_ATTACHMENT_ADDED: "Lampiran RPH ditambahkan",
+  RPH_PLAN_TRASHED: "RPH dipindahkan ke tempat sampah",
+  RPH_PLAN_RESTORED: "RPH dipulihkan dari tempat sampah",
+  RPH_PLAN_PERMANENTLY_DELETED: "RPH dihapus permanen",
   FILE_UPLOADED: "Berkas diunggah",
   FILE_ARCHIVED: "Berkas diarsipkan",
 };

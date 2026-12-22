@@ -21,16 +21,16 @@ vi.mock("next/navigation", () => ({
 
 import RphPlanPage from "../../app/(protected)/rph/[id]/page";
 
-describe("archived RPH detail page", () => {
+describe("RPH detail page workspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getRphEditorData.mockResolvedValue({
-      canEditPlan: true,
+      canEditPlan: false,
       groups: [{ id: "group-1", name: "Kelompok B" }],
       objectives: [{ id: "objective-1", code: "JD-01", title: "Mengenal lingkungan" }],
       templates: [],
       plan: {
-        id: "plan-archived",
+        id: "plan-readonly",
         schoolId: "school-1",
         learningGroupId: "group-1",
         creatorMembershipId: "membership-1",
@@ -47,7 +47,7 @@ describe("archived RPH detail page", () => {
         materials: "Tanaman",
         assessmentFocus: "Rasa ingin tahu",
         assessmentTechniques: "Observasi",
-        status: "ARCHIVED",
+        status: "DONE",
         reflectionSuccess: null,
         reflectionResponse: null,
         reflectionFollowUp: null,
@@ -59,16 +59,16 @@ describe("archived RPH detail page", () => {
     });
   });
 
-  it("keeps archived content printable without rendering mutation controls", async () => {
+  it("keeps read-only plan content printable without rendering mutation controls", async () => {
     const html = renderToStaticMarkup(
-      await RphPlanPage({ params: Promise.resolve({ id: "plan-archived" }) }),
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-readonly" }) }),
     );
 
-    for (const text of ["Kebun sekolah", "Arsip", "Cetak / Simpan PDF"]) {
+    for (const text of ["Kebun sekolah", "Selesai", "Cetak / Simpan PDF"]) {
       expect(html).toContain(text);
     }
     expect(html).not.toMatch(
-      /Editor RPH|Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Arsipkan RPH/,
+      /Editor RPH|Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Hapus RPH/,
     );
     expect(html).not.toContain(">Edit<");
   });
@@ -145,5 +145,43 @@ describe("archived RPH detail page", () => {
     expect(principalHtml).toContain("Pindah kelompok");
     expect(principalHtml).not.toContain("Duplikat");
     expect(principalHtml).not.toContain(">Edit<");
+  });
+
+  it("renders Kegiatan inti row images inline inside break-inside-avoid print containers", async () => {
+    const baseData = await mocks.getRphEditorData();
+    mocks.getRphEditorData.mockResolvedValueOnce({
+      ...baseData,
+      canEditPlan: false,
+      plan: {
+        ...baseData.plan,
+        id: "plan-with-photo",
+        status: "READY",
+        mainActivities: "08:00 — Mengamati tanaman",
+        mainActivityItems: [
+          { time: "08:00", activity: "Mengamati tanaman", imageFileId: "file-webp-42" },
+          { time: "", activity: "", imageFileId: "file-webp-only" },
+        ],
+        attachments: [
+          {
+            id: "att-1",
+            inlineActivity: true,
+            file: {
+              id: "file-webp-42",
+              originalName: "foto-kebun.webp",
+              mimeType: "image/webp",
+              sizeBytes: 24576,
+            },
+          },
+        ],
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-with-photo" }) }),
+    );
+    expect(html).toContain('src="/api/files/file-webp-42"');
+    expect(html).toContain('src="/api/files/file-webp-only"');
+    expect(html).toContain("break-inside-avoid");
+    expect(html).toContain("Dipakai di Kegiatan inti");
   });
 });

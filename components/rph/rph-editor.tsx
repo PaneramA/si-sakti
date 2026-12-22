@@ -1,10 +1,32 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
-import { archivePlan, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
-import { statusLabels, type PlanStatus } from "./rph-list";
+import {
+  duplicatePlan,
+  saveAutoDraftPlan,
+  savePlan,
+  trashPlan,
+} from "../../app/(protected)/rph/workflow-actions";
+import { optimizeImageFileIfNeeded } from "../../lib/core/image-optimize";
+import {
+  clearLocalRphDraft,
+  readLocalRphDraft,
+  writeLocalRphDraft,
+  type LocalDraftEditorValues,
+} from "../../lib/rph/local-draft";
+import { statusLabels, type PlanStatus } from "./rph-status";
 import {
   formatActivityItemsToText,
   resolveActivityItems,
@@ -82,8 +104,13 @@ export type RphEditorProps = {
   templates: Template[];
   plan?: EditorPlan;
   defaultLearningGroupId?: string;
+  schoolId?: string;
+  actorMembershipId?: string;
+  serverUpdatedAt?: string;
 };
 const stageLabels = ["Identitas", "Tujuan", "Kegiatan", "Asesmen", "Tinjau & simpan"] as const;
+const LOCAL_WRITE_THROTTLE_MS = 250;
+const SERVER_AUTOSAVE_DEBOUNCE_MS = 1800;
 
 export function RphEditor({
   today,
@@ -92,18 +119,39 @@ export function RphEditor({
   templates,
   plan,
   defaultLearningGroupId,
+  schoolId,
+  actorMembershipId,
+  serverUpdatedAt,
 }: RphEditorProps) {
   const id = useId();
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const busy = useRef(false);
+  const startedOnNewPageRef = useRef(!plan?.id);
   const [savedId, setSavedId] = useState(plan?.id);
+  const savedIdRef = useRef(savedId);
+  savedIdRef.current = savedId;
+  const draftCreationPromiseRef = useRef<Promise<string> | null>(null);
+  const autoSaveInFlightRef = useRef<Promise<void> | null>(null);
+  const stagedUploadFileIdsRef = useRef<Set<string>>(new Set());
+  const dirtyRef = useRef(false);
+  const editVersionRef = useRef(0);
+  const syncedEditVersionRef = useRef(0);
+  const localWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const serverSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const serverUpdatedAtRef = useRef(serverUpdatedAt);
+  const [recoveredLocalDraft, setRecoveredLocalDraft] = useState(false);
+  const [syncState, setSyncState] = useState<"idle" | "saving" | "saved" | "offline" | "error">("idle");
   const [status, setStatus] = useState<PlanStatus>(plan?.status ?? "DRAFT");
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const [confirmation, setConfirmation] = useState(false);
   const [duplicateDate, setDuplicateDate] = useState(today);
   const [duplicateSession, setDuplicateSession] = useState(plan?.session ?? "Pagi");
   const [feedback, setFeedback] = useState({ message: "", failed: false });
   const [currentStage, setCurrentStage] = useState(0);
+  const currentStageRef = useRef(currentStage);
+  currentStageRef.current = currentStage;
   const [activeActivityTab, setActiveActivityTab] = useState<
     "opening" | "main" | "closing" | "materials"
   >("opening");
@@ -111,21 +159,634 @@ export function RphEditor({
   const [objectiveModalOpen, setObjectiveModalOpen] = useState(false);
   const [objectiveSearch, setObjectiveSearch] = useState("");
   const [objectiveElementFilter, setObjectiveElementFilter] = useState<"ALL" | ObjectiveElementKey>("ALL");
-  const [values, setValues] = useState<EditorValues>({
-    learningGroupId: plan?.learningGroupId ?? defaultLearningGroupId ?? groups[0]?.id ?? "", date: plan?.date ?? today,
-    session: plan?.session ?? "Pagi", planLabel: plan?.planLabel ?? "RPH", templateId: plan?.templateId ?? null,
-    theme: plan?.theme ?? "", subtheme: plan?.subtheme ?? "", durationMinutes: plan?.durationMinutes ?? 90,
-    opening: plan?.opening ?? "",
-    openingItems: resolveActivityItems(plan?.openingItems, plan?.opening),
-    mainActivities: plan?.mainActivities ?? "",
-    mainActivityItems: resolveActivityItems(plan?.mainActivityItems, plan?.mainActivities),
-    closing: plan?.closing ?? "",
-    closingItems: resolveActivityItems(plan?.closingItems, plan?.closing),
-    materials: plan?.materials ?? "",
-    assessmentFocus: plan?.assessmentFocus ?? "", assessmentTechniques: normalizeAssessmentTechniques(plan?.assessmentTechniques ?? ""),
-    objectiveIds: plan?.objectiveIds ?? [], status: "DRAFT",
-    reflectionSuccess: plan?.reflectionSuccess ?? "", reflectionResponse: plan?.reflectionResponse ?? "", reflectionFollowUp: plan?.reflectionFollowUp ?? "",
+
+  const baselineValues = useMemo<EditorValues>(
+    () => ({
+      learningGroupId: plan?.learningGroupId ?? defaultLearningGroupId ?? groups[0]?.id ?? "",
+      date: plan?.date ?? today,
+      session: plan?.session ?? "Pagi",
+      planLabel: plan?.planLabel ?? "RPH",
+      templateId: plan?.templateId ?? null,
+      theme: plan?.theme ?? "",
+      subtheme: plan?.subtheme ?? "",
+      durationMinutes: plan?.durationMinutes ?? 90,
+      opening: plan?.opening ?? "",
+      openingItems: resolveActivityItems(plan?.openingItems, plan?.opening),
+      mainActivities: plan?.mainActivities ?? "",
+      mainActivityItems: resolveActivityItems(plan?.mainActivityItems, plan?.mainActivities),
+      closing: plan?.closing ?? "",
+      closingItems: resolveActivityItems(plan?.closingItems, plan?.closing),
+      materials: plan?.materials ?? "",
+      assessmentFocus: plan?.assessmentFocus ?? "",
+      assessmentTechniques: normalizeAssessmentTechniques(plan?.assessmentTechniques ?? ""),
+      objectiveIds: plan?.objectiveIds ?? [],
+      status: "DRAFT",
+      reflectionSuccess: plan?.reflectionSuccess ?? "",
+      reflectionResponse: plan?.reflectionResponse ?? "",
+      reflectionFollowUp: plan?.reflectionFollowUp ?? "",
+    }),
+    [defaultLearningGroupId, groups, plan, today],
+  );
+  const [values, setValues] = useState<EditorValues>(baselineValues);
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const baselineValuesRef = useRef(baselineValues);
+
+  function hasValidAutoDraftIdentity(candidate: EditorValues): boolean {
+    return Boolean(
+      candidate.learningGroupId &&
+        candidate.date &&
+        candidate.session?.trim() &&
+        candidate.durationMinutes >= 1,
+    );
+  }
+
+  const clearPendingSyncTimers = useCallback(() => {
+    if (localWriteTimerRef.current) {
+      clearTimeout(localWriteTimerRef.current);
+      localWriteTimerRef.current = null;
+    }
+    if (serverSaveTimerRef.current) {
+      clearTimeout(serverSaveTimerRef.current);
+      serverSaveTimerRef.current = null;
+    }
+  }, []);
+
+  function clearAllScopedLocalDrafts(extraPlanId?: string) {
+    if (!schoolId || !actorMembershipId) return;
+    clearLocalRphDraft(schoolId, actorMembershipId, "new");
+    if (plan?.id) clearLocalRphDraft(schoolId, actorMembershipId, plan.id);
+    if (savedIdRef.current) clearLocalRphDraft(schoolId, actorMembershipId, savedIdRef.current);
+    if (extraPlanId) clearLocalRphDraft(schoolId, actorMembershipId, extraPlanId);
+  }
+
+  function writeLocalSnapshotImmediate(
+    nextValues: EditorValues = valuesRef.current,
+    nextStage: number = currentStageRef.current,
+  ) {
+    if (!schoolId || !actorMembershipId || !dirtyRef.current) return;
+    const stagedUploadFileIds =
+      stagedUploadFileIdsRef.current.size > 0
+        ? Array.from(stagedUploadFileIdsRef.current)
+        : undefined;
+    writeLocalRphDraft(
+      schoolId,
+      actorMembershipId,
+      {
+        values: nextValues as LocalDraftEditorValues,
+        currentStage: nextStage,
+        savedId: savedIdRef.current,
+        baseServerUpdatedAt: serverUpdatedAtRef.current,
+        ...(stagedUploadFileIds ? { stagedUploadFileIds } : {}),
+        updatedAtMs: Date.now(),
+        dirty: true,
+      },
+      savedIdRef.current ?? "new",
+    );
+  }
+
+  const writeLocalSnapshotRef = useRef(writeLocalSnapshotImmediate);
+
+  async function ensureSavedDraftId(): Promise<string> {
+    if (savedIdRef.current) return savedIdRef.current;
+    if (draftCreationPromiseRef.current) return draftCreationPromiseRef.current;
+
+    const createPromise = (async () => {
+      const currentValues = valuesRef.current;
+      if (!hasValidAutoDraftIdentity(currentValues)) {
+        throw new Error(
+          "Lengkapi kelompok, tanggal, sesi, dan durasi terlebih dahulu sebelum menyimpan draf.",
+        );
+      }
+
+      const attemptVersion = editVersionRef.current;
+      const result = await saveAutoDraftPlan({
+        ...currentValues,
+        id: undefined,
+        status: "DRAFT",
+      });
+      if (!result.ok) {
+        throw new Error(result.message);
+      }
+      const createdId = result.value.id;
+      syncedEditVersionRef.current = Math.max(
+        syncedEditVersionRef.current,
+        attemptVersion,
+      );
+      savedIdRef.current = createdId;
+      setSavedId(createdId);
+      setStatus(result.value.status);
+      if (schoolId && actorMembershipId) {
+        clearLocalRphDraft(schoolId, actorMembershipId, "new");
+        if (editVersionRef.current > attemptVersion) {
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        }
+      }
+      if (typeof window !== "undefined") {
+        window.history.replaceState(
+          null,
+          "",
+          `/rph/${encodeURIComponent(createdId)}`,
+        );
+      }
+      return createdId;
+    })();
+
+    draftCreationPromiseRef.current = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      if (draftCreationPromiseRef.current === createPromise) {
+        draftCreationPromiseRef.current = null;
+      }
+    }
+  }
+
+  async function flushAutoDraftToServer(): Promise<void> {
+    if (autoSaveInFlightRef.current) {
+      return autoSaveInFlightRef.current;
+    }
+    if (serverSaveTimerRef.current) {
+      clearTimeout(serverSaveTimerRef.current);
+      serverSaveTimerRef.current = null;
+    }
+    if (!dirtyRef.current || statusRef.current !== "DRAFT" || busy.current) {
+      return;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      writeLocalSnapshotImmediate();
+      setSyncState("offline");
+      return;
+    }
+    const candidate = valuesRef.current;
+    if (!hasValidAutoDraftIdentity(candidate)) return;
+
+    const runFlush = (async () => {
+      setSyncState("saving");
+      try {
+        let syncTargetId = savedIdRef.current;
+        if (!syncTargetId) {
+          syncTargetId = await ensureSavedDraftId();
+          if (editVersionRef.current > syncedEditVersionRef.current) {
+            const followUpVersion = editVersionRef.current;
+            const syncRes = await saveAutoDraftPlan({
+              ...valuesRef.current,
+              id: syncTargetId,
+              status: "DRAFT",
+            });
+            if (!syncRes.ok) {
+              writeLocalSnapshotImmediate();
+              setSyncState("error");
+              return;
+            }
+            syncedEditVersionRef.current = followUpVersion;
+          }
+        } else {
+          const attemptVersion = editVersionRef.current;
+          const result = await saveAutoDraftPlan({
+            ...valuesRef.current,
+            id: syncTargetId,
+            status: "DRAFT",
+          });
+          if (!result.ok) {
+            writeLocalSnapshotImmediate();
+            setSyncState("error");
+            return;
+          }
+          syncedEditVersionRef.current = attemptVersion;
+        }
+
+        if (editVersionRef.current === syncedEditVersionRef.current) {
+          dirtyRef.current = false;
+          clearAllScopedLocalDrafts(syncTargetId);
+          setRecoveredLocalDraft(false);
+          setSyncState("saved");
+        } else {
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          if (
+            statusRef.current === "DRAFT" &&
+            hasValidAutoDraftIdentity(valuesRef.current)
+          ) {
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setSyncState("offline");
+            } else {
+              if (serverSaveTimerRef.current) {
+                clearTimeout(serverSaveTimerRef.current);
+              }
+              serverSaveTimerRef.current = setTimeout(() => {
+                void flushAutoDraftRef.current();
+              }, SERVER_AUTOSAVE_DEBOUNCE_MS);
+            }
+          }
+        }
+      } catch {
+        writeLocalSnapshotImmediate();
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
+      }
+    })();
+
+    autoSaveInFlightRef.current = runFlush;
+    try {
+      await runFlush;
+    } finally {
+      if (autoSaveInFlightRef.current === runFlush) {
+        autoSaveInFlightRef.current = null;
+      }
+    }
+  }
+
+  const flushAutoDraftRef = useRef(flushAutoDraftToServer);
+
+  function scheduleSync(nextValues: EditorValues) {
+    if (schoolId && actorMembershipId) {
+      if (localWriteTimerRef.current) clearTimeout(localWriteTimerRef.current);
+      localWriteTimerRef.current = setTimeout(() => {
+        localWriteTimerRef.current = null;
+        writeLocalSnapshotImmediate();
+      }, LOCAL_WRITE_THROTTLE_MS);
+    }
+
+    if (serverSaveTimerRef.current) {
+      clearTimeout(serverSaveTimerRef.current);
+      serverSaveTimerRef.current = null;
+    }
+
+    if (statusRef.current !== "DRAFT" || !hasValidAutoDraftIdentity(nextValues)) {
+      return;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setSyncState("offline");
+      return;
+    }
+
+    serverSaveTimerRef.current = setTimeout(() => {
+      void flushAutoDraftRef.current();
+    }, SERVER_AUTOSAVE_DEBOUNCE_MS);
+  }
+
+  function updateEditorValues(
+    updater: EditorValues | ((current: EditorValues) => EditorValues),
+  ) {
+    const nextValues =
+      typeof updater === "function" ? updater(valuesRef.current) : updater;
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+    dirtyRef.current = true;
+    editVersionRef.current += 1;
+    scheduleSync(nextValues);
+  }
+
+  function navigateStage(nextStageOrUpdater: number | ((stage: number) => number)) {
+    const nextStage =
+      typeof nextStageOrUpdater === "function"
+        ? nextStageOrUpdater(currentStageRef.current)
+        : nextStageOrUpdater;
+    currentStageRef.current = nextStage;
+    setCurrentStage(nextStage);
+    if (dirtyRef.current) {
+      writeLocalSnapshotImmediate(valuesRef.current, nextStage);
+    }
+  }
+
+  function handleResetLocalDraft() {
+    clearPendingSyncTimers();
+    clearAllScopedLocalDrafts();
+    const targetPlanId = savedIdRef.current;
+    if (targetPlanId && stagedUploadFileIdsRef.current.size > 0) {
+      const stagedIds = Array.from(stagedUploadFileIdsRef.current);
+      stagedUploadFileIdsRef.current.clear();
+      for (const fileId of stagedIds) {
+        void fetch(
+          `/api/files/${encodeURIComponent(fileId)}?planId=${encodeURIComponent(targetPlanId)}`,
+          { method: "DELETE" },
+        ).catch(() => undefined);
+      }
+    }
+    valuesRef.current = baselineValuesRef.current;
+    setValues(baselineValuesRef.current);
+    currentStageRef.current = 0;
+    setCurrentStage(0);
+    dirtyRef.current = false;
+    editVersionRef.current = 0;
+    syncedEditVersionRef.current = 0;
+    setRecoveredLocalDraft(false);
+    setSyncState(
+      typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "idle",
+    );
+  }
+
+  useEffect(() => {
+    serverUpdatedAtRef.current = serverUpdatedAt;
+    baselineValuesRef.current = baselineValues;
+    flushAutoDraftRef.current = flushAutoDraftToServer;
+    writeLocalSnapshotRef.current = writeLocalSnapshotImmediate;
   });
+
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setSyncState("offline");
+    }
+
+    if (!schoolId || !actorMembershipId) return;
+
+    const snapshot = readLocalRphDraft(
+      schoolId,
+      actorMembershipId,
+      plan?.id ?? "new",
+    );
+    if (!snapshot?.dirty) return;
+
+    const serverMs = serverUpdatedAtRef.current
+      ? Date.parse(serverUpdatedAtRef.current)
+      : 0;
+    const shouldRestore = !plan?.id || !serverMs || snapshot.updatedAtMs > serverMs;
+    if (!shouldRestore) return;
+
+    const restored: EditorValues = {
+      ...baselineValuesRef.current,
+      ...snapshot.values,
+      openingItems: resolveActivityItems(
+        snapshot.values.openingItems,
+        snapshot.values.opening,
+      ),
+      mainActivityItems: resolveActivityItems(
+        snapshot.values.mainActivityItems,
+        snapshot.values.mainActivities,
+      ),
+      closingItems: resolveActivityItems(
+        snapshot.values.closingItems,
+        snapshot.values.closing,
+      ),
+    };
+    const restoredStage = Math.min(
+      stageLabels.length - 1,
+      Math.max(0, snapshot.currentStage),
+    );
+    valuesRef.current = restored;
+    setValues(restored);
+    currentStageRef.current = restoredStage;
+    setCurrentStage(restoredStage);
+    if (snapshot.savedId && !savedIdRef.current) {
+      savedIdRef.current = snapshot.savedId;
+      setSavedId(snapshot.savedId);
+    }
+    if (snapshot.stagedUploadFileIds?.length) {
+      stagedUploadFileIdsRef.current = new Set(snapshot.stagedUploadFileIds);
+    }
+    dirtyRef.current = true;
+    editVersionRef.current += 1;
+    setRecoveredLocalDraft(true);
+  }, [schoolId, actorMembershipId, plan?.id]);
+
+  useEffect(() => {
+    function handleOffline() {
+      if (serverSaveTimerRef.current) {
+        clearTimeout(serverSaveTimerRef.current);
+        serverSaveTimerRef.current = null;
+      }
+      writeLocalSnapshotRef.current();
+      setSyncState("offline");
+    }
+
+    function handleOnline() {
+      setSyncState((current) => (current === "offline" ? "idle" : current));
+      if (dirtyRef.current) {
+        void flushAutoDraftRef.current();
+      }
+    }
+
+    function handlePageHideOrBlur() {
+      if (!dirtyRef.current) return;
+      writeLocalSnapshotRef.current();
+      if (
+        statusRef.current === "DRAFT" &&
+        (typeof navigator === "undefined" || navigator.onLine)
+      ) {
+        void flushAutoDraftRef.current();
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        handlePageHideOrBlur();
+      }
+    }
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("pagehide", handlePageHideOrBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      if (dirtyRef.current) {
+        writeLocalSnapshotRef.current();
+      }
+      clearPendingSyncTimers();
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("pagehide", handlePageHideOrBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [clearPendingSyncTimers]);
+
+  async function handleUploadRowImage(
+    rowIndex: number,
+    rawFile: File,
+  ): Promise<{ fileId: string }> {
+    const planId = await ensureSavedDraftId();
+    const prepared = await optimizeImageFileIfNeeded(rawFile);
+    const body = new FormData();
+    body.set("scope", "RPH_ATTACHMENT");
+    body.set("planId", planId);
+    body.set("inlineActivity", "1");
+    body.set("file", prepared);
+
+    const response = await fetch("/api/files", { method: "POST", body });
+    const payload = (await response.json()) as {
+      file?: { id: string };
+      error?: string;
+    };
+    if (!response.ok || !payload.file?.id) {
+      throw new Error(payload.error ?? "Foto gagal diunggah.");
+    }
+
+    const uploadedFileId = payload.file.id;
+    clearPendingSyncTimers();
+    const baseItems =
+      valuesRef.current.mainActivityItems.length > 0
+        ? valuesRef.current.mainActivityItems
+        : [{ time: "", activity: "" }];
+    const previousFileId = baseItems[rowIndex]?.imageFileId;
+    const nextItems = baseItems.map((row, index) =>
+      index === rowIndex ? { ...row, imageFileId: uploadedFileId } : row,
+    );
+    const nextValues: EditorValues = {
+      ...valuesRef.current,
+      mainActivityItems: nextItems,
+      mainActivities: formatActivityItemsToText(nextItems),
+    };
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+    editVersionRef.current += 1;
+    const uploadVersion = editVersionRef.current;
+
+    if (statusRef.current === "DRAFT") {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+        setSyncState("offline");
+        return { fileId: uploadedFileId };
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Proceed with syncing latest upload state
+        }
+      }
+      setSyncState("saving");
+      try {
+        const syncRes = await saveAutoDraftPlan({
+          ...nextValues,
+          id: planId,
+          status: "DRAFT",
+        });
+        if (!syncRes.ok) {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          setSyncState("error");
+        } else {
+          syncedEditVersionRef.current = Math.max(
+            syncedEditVersionRef.current,
+            uploadVersion,
+          );
+          if (editVersionRef.current === uploadVersion) {
+            dirtyRef.current = false;
+            clearAllScopedLocalDrafts(planId);
+            setRecoveredLocalDraft(false);
+            setSyncState("saved");
+          } else {
+            dirtyRef.current = true;
+            writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          }
+        }
+      } catch {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
+      }
+    } else {
+      stagedUploadFileIdsRef.current.add(uploadedFileId);
+      dirtyRef.current = true;
+      if (previousFileId && stagedUploadFileIdsRef.current.has(previousFileId)) {
+        stagedUploadFileIdsRef.current.delete(previousFileId);
+        void fetch(
+          `/api/files/${encodeURIComponent(previousFileId)}?planId=${encodeURIComponent(planId)}`,
+          { method: "DELETE" },
+        ).catch(() => undefined);
+      }
+      writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+    }
+
+    return { fileId: uploadedFileId };
+  }
+
+  async function handleRemoveRowImage(
+    rowIndex: number,
+    fileId: string,
+    mode: "photo-only" | "delete-row" = "photo-only",
+  ) {
+    clearPendingSyncTimers();
+    const planId = savedIdRef.current;
+    const currentItems = valuesRef.current.mainActivityItems;
+    const nextItems =
+      mode === "delete-row"
+        ? currentItems.length <= 1
+          ? []
+          : currentItems.filter((_, index) => index !== rowIndex)
+        : currentItems.map((row, index) =>
+            index === rowIndex ? { time: row.time, activity: row.activity } : row,
+          );
+    const nextValues: EditorValues = {
+      ...valuesRef.current,
+      mainActivityItems: nextItems,
+      mainActivities: formatActivityItemsToText(nextItems),
+    };
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+    editVersionRef.current += 1;
+    const removeVersion = editVersionRef.current;
+
+    if (!planId) {
+      dirtyRef.current = true;
+      writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+      return;
+    }
+
+    if (statusRef.current === "DRAFT") {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+        setSyncState("offline");
+        return;
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Proceed with syncing latest removal state
+        }
+      }
+      setSyncState("saving");
+      try {
+        const syncRes = await saveAutoDraftPlan({
+          ...nextValues,
+          id: planId,
+          status: "DRAFT",
+        });
+        if (!syncRes.ok) {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          setSyncState("error");
+          return;
+        }
+        syncedEditVersionRef.current = Math.max(
+          syncedEditVersionRef.current,
+          removeVersion,
+        );
+        if (editVersionRef.current === removeVersion) {
+          dirtyRef.current = false;
+          clearAllScopedLocalDrafts(planId);
+          setRecoveredLocalDraft(false);
+          setSyncState("saved");
+        } else {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        }
+      } catch {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
+      }
+      return;
+    }
+
+    dirtyRef.current = true;
+    if (stagedUploadFileIdsRef.current.has(fileId)) {
+      stagedUploadFileIdsRef.current.delete(fileId);
+      void fetch(
+        `/api/files/${encodeURIComponent(fileId)}?planId=${encodeURIComponent(planId)}`,
+        { method: "DELETE" },
+      ).catch(() => undefined);
+    }
+    writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+  }
 
   function run(operation: () => Promise<void>) {
     if (busy.current) return;
@@ -142,20 +803,44 @@ export function RphEditor({
     event.preventDefault();
     const requested = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
     const nextStatus = requested === "READY" || requested === "DONE" ? requested : "DRAFT";
+    clearPendingSyncTimers();
     run(async () => {
-      const result = await savePlan({ ...values, id: savedId, status: nextStatus });
+      if (draftCreationPromiseRef.current) {
+        try {
+          await draftCreationPromiseRef.current;
+        } catch {
+          // Manual submit will persist directly if background creation failed
+        }
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Manual submit sends the latest state regardless of prior background error
+        }
+      }
+      const result = await savePlan({ ...valuesRef.current, id: savedIdRef.current, status: nextStatus });
       if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; }
+      stagedUploadFileIdsRef.current.clear();
+      dirtyRef.current = false;
+      syncedEditVersionRef.current = editVersionRef.current;
+      clearAllScopedLocalDrafts(result.value.id);
+      setRecoveredLocalDraft(false);
+      setSyncState("saved");
+      const shouldNavigateToDetail = startedOnNewPageRef.current;
+      startedOnNewPageRef.current = false;
+      savedIdRef.current = result.value.id;
       setSavedId(result.value.id);
       setStatus(result.value.status);
       setFeedback({ message: "RPH berhasil disimpan.", failed: false });
-      if (!savedId) router.replace(`/rph/${encodeURIComponent(result.value.id)}`);
+      if (shouldNavigateToDetail) router.replace(`/rph/${encodeURIComponent(result.value.id)}`);
       router.refresh();
     });
   }
 
   function applyTemplate(templateId: string) {
     const template = templates.find((item) => item.id === templateId);
-    setValues((current) => {
+    updateEditorValues((current) => {
       if (!template) return { ...current, templateId: null };
       const openingItems = resolveActivityItems(template.openingItems, template.opening);
       const mainActivityItems = resolveActivityItems(template.mainActivityItems, template.mainActivities);
@@ -179,10 +864,10 @@ export function RphEditor({
   }
 
   function textField(name: "theme" | "subtheme" | "session", label: string, maxLength = 160) {
-    return <label className="block min-w-0 text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<input className={fieldClass} id={`${id}-${name}`} list={name === "session" ? `${id}-session-list` : undefined} maxLength={maxLength} name={name} onChange={(event) => setValues({ ...values, [name]: event.target.value })} required={name === "session"} value={values[name]} /></label>;
+    return <label className="block min-w-0 text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<input className={fieldClass} id={`${id}-${name}`} list={name === "session" ? `${id}-session-list` : undefined} maxLength={maxLength} name={name} onChange={(event) => updateEditorValues((current) => ({ ...current, [name]: event.target.value }))} required={name === "session"} value={values[name]} /></label>;
   }
   function textarea(name: "materials" | "assessmentFocus" | "reflectionSuccess" | "reflectionResponse" | "reflectionFollowUp", label: string) {
-    return <label className="block text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<textarea className={fieldClass} id={`${id}-${name}`} maxLength={12000} name={name} onChange={(event) => setValues({ ...values, [name]: event.target.value })} rows={3} value={values[name] ?? ""} /></label>;
+    return <label className="block text-sm font-medium" htmlFor={`${id}-${name}`}>{label}<textarea className={fieldClass} id={`${id}-${name}`} maxLength={12000} name={name} onChange={(event) => updateEditorValues((current) => ({ ...current, [name]: event.target.value }))} rows={3} value={values[name] ?? ""} /></label>;
   }
   const availableObjectives: ObjectiveOption[] = [
     ...objectives,
@@ -219,7 +904,7 @@ export function RphEditor({
   const ready = hasObjective && hasMainActivities && hasAssessmentFocus;
 
   function selectObjectiveId(objectiveId: string) {
-    setValues((current) => {
+    updateEditorValues((current) => {
       const currentIds = current.objectiveIds ?? [];
       if (currentIds.includes(objectiveId)) return current;
       return { ...current, objectiveIds: [...currentIds, objectiveId] };
@@ -227,7 +912,9 @@ export function RphEditor({
   }
 
   const openingFilledCount = (values.openingItems ?? []).filter((item) => item.activity.trim()).length;
-  const mainFilledCount = (values.mainActivityItems ?? []).filter((item) => item.activity.trim()).length;
+  const mainFilledCount = (values.mainActivityItems ?? []).filter(
+    (item) => item.activity.trim() || Boolean(item.imageFileId),
+  ).length;
   const closingFilledCount = (values.closingItems ?? []).filter((item) => item.activity.trim()).length;
   const stageCompletion = [
     Boolean(values.learningGroupId && values.date),
@@ -248,9 +935,43 @@ export function RphEditor({
             Langkah {currentStage + 1} dari {stageLabels.length} · klik tab untuk pindah bagian.
           </p>
         </div>
-        <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#0F5C58] ring-1 ring-teal-200">
-          {statusLabels[status]}
-        </span>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {syncState === "saving" && (
+            <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-600">
+              Menyimpan draf…
+            </span>
+          )}
+          {syncState === "saved" && (
+            <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-medium text-[#0F5C58]">
+              Tersimpan otomatis
+            </span>
+          )}
+          {syncState === "offline" && (
+            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+              Offline — tersimpan di perangkat
+            </span>
+          )}
+          {syncState === "error" && (
+            <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200">
+              Gagal sinkronisasi draf — tersimpan lokal
+            </span>
+          )}
+          {recoveredLocalDraft && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200">
+              <span>Draf lokal dipulihkan</span>
+              <button
+                className="cursor-pointer font-bold text-[#0F5C58] underline"
+                onClick={handleResetLocalDraft}
+                type="button"
+              >
+                Mulai ulang draf
+              </button>
+            </div>
+          )}
+          <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#0F5C58] ring-1 ring-teal-200">
+            {statusLabels[status]}
+          </span>
+        </div>
       </div>
 
       <nav aria-label="Tahapan pengisian RPH" className="border-b border-stone-200/80 px-2.5 py-2 sm:px-5 sm:py-2.5">
@@ -268,7 +989,7 @@ export function RphEditor({
                         ? "bg-teal-50/80 text-[#0F5C58] hover:bg-teal-100/70"
                         : "text-stone-600 hover:bg-stone-100"
                   }`}
-                  onClick={() => setCurrentStage(index)}
+                  onClick={() => navigateStage(index)}
                   type="button"
                 >
                   <span
@@ -301,14 +1022,14 @@ export function RphEditor({
         {currentStage === 0 && <Step title="1. Identitas" disabled={pending}>
           <label className="block min-w-0 text-sm font-medium">Template kegiatan<select className={fieldClass} name="templateId" onChange={(event) => applyTemplate(event.target.value)} value={values.templateId ?? ""}><option value="">Tanpa template</option>{values.templateId && !templates.some((template) => template.id === values.templateId) && <option disabled value={values.templateId}>Template asal (diarsipkan)</option>}{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select><span className="mt-1 block text-xs text-slate-500">Opsional: isi otomatis tema, kegiatan, dan asesmen.</span></label>
           <div className="space-y-2.5 sm:space-y-3">
-            <label className="block min-w-0 text-sm font-medium">Kelompok<select className={fieldClass} name="learningGroupId" onChange={(event) => setValues({ ...values, learningGroupId: event.target.value })} required value={values.learningGroupId}><option value="">Pilih kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+            <label className="block min-w-0 text-sm font-medium">Kelompok<select className={fieldClass} name="learningGroupId" onChange={(event) => updateEditorValues((current) => ({ ...current, learningGroupId: event.target.value }))} required value={values.learningGroupId}><option value="">Pilih kelompok</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-              <label className="min-w-0 text-sm font-medium">Tanggal<input className={fieldClass} name="date" onChange={(event) => setValues({ ...values, date: event.target.value })} required type="date" value={values.date} /></label>
+              <label className="min-w-0 text-sm font-medium">Tanggal<input className={fieldClass} name="date" onChange={(event) => updateEditorValues((current) => ({ ...current, date: event.target.value }))} required type="date" value={values.date} /></label>
               {textField("session", "Sesi", 40)}
             </div>
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-              <label className="min-w-0 text-sm font-medium">Label dokumen<select className={fieldClass} name="planLabel" onChange={(event) => setValues({ ...values, planLabel: event.target.value as SaveRphPlanInput["planLabel"] })} value={values.planLabel}><option value="RPH">RPH</option><option value="RPPH">RPPH</option><option value="MODUL_AJAR">Modul Ajar</option></select></label>
-              <label className="min-w-0 text-sm font-medium">Durasi (menit)<input className={fieldClass} max={1440} min={1} name="durationMinutes" onChange={(event) => setValues({ ...values, durationMinutes: event.target.value === "" ? 0 : Number(event.target.value) })} required type="number" value={values.durationMinutes || ""} /></label>
+              <label className="min-w-0 text-sm font-medium">Label dokumen<select className={fieldClass} name="planLabel" onChange={(event) => updateEditorValues((current) => ({ ...current, planLabel: event.target.value as SaveRphPlanInput["planLabel"] }))} value={values.planLabel}><option value="RPH">RPH</option><option value="RPPH">RPPH</option><option value="MODUL_AJAR">Modul Ajar</option></select></label>
+              <label className="min-w-0 text-sm font-medium">Durasi (menit)<input className={fieldClass} max={1440} min={1} name="durationMinutes" onChange={(event) => updateEditorValues((current) => ({ ...current, durationMinutes: event.target.value === "" ? 0 : Number(event.target.value) }))} required type="number" value={values.durationMinutes || ""} /></label>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2 sm:gap-3">
               {textField("theme", "Tema")}{textField("subtheme", "Subtema")}
@@ -404,11 +1125,16 @@ export function RphEditor({
                     className="mt-0.5 size-4 shrink-0 accent-[#0F5C58]"
                     name="objectiveIds"
                     onChange={(event) =>
-                      setValues({
-                        ...values,
-                        objectiveIds: event.target.checked
-                          ? [...selected, objective.id]
-                          : selected.filter((value) => value !== objective.id),
+                      updateEditorValues((current) => {
+                        const currentSelected = current.objectiveIds ?? [];
+                        return {
+                          ...current,
+                          objectiveIds: event.target.checked
+                            ? currentSelected.includes(objective.id)
+                              ? currentSelected
+                              : [...currentSelected, objective.id]
+                            : currentSelected.filter((value) => value !== objective.id),
+                        };
                       })
                     }
                     type="checkbox"
@@ -488,7 +1214,7 @@ export function RphEditor({
                   label="Kegiatan pembuka"
                   namePrefix="opening"
                   onChange={(items) =>
-                    setValues((current) => ({
+                    updateEditorValues((current) => ({
                       ...current,
                       openingItems: items,
                       opening: formatActivityItemsToText(items),
@@ -503,17 +1229,20 @@ export function RphEditor({
                 data-activity-section="main"
               >
                 <RphActivityRows
+                  allowRowImages
                   disabled={pending}
                   items={values.mainActivityItems ?? []}
                   label="Kegiatan inti"
                   namePrefix="mainActivities"
                   onChange={(items) =>
-                    setValues((current) => ({
+                    updateEditorValues((current) => ({
                       ...current,
                       mainActivityItems: items,
                       mainActivities: formatActivityItemsToText(items),
                     }))
                   }
+                  onRemoveRowImage={handleRemoveRowImage}
+                  onUploadRowImage={handleUploadRowImage}
                   subtitle="Rangkaian aktivitas belajar utama (wajib diisi untuk status siap digunakan)."
                   tone="teal"
                 />
@@ -528,7 +1257,7 @@ export function RphEditor({
                   label="Kegiatan penutup"
                   namePrefix="closing"
                   onChange={(items) =>
-                    setValues((current) => ({
+                    updateEditorValues((current) => ({
                       ...current,
                       closingItems: items,
                       closing: formatActivityItemsToText(items),
@@ -557,7 +1286,10 @@ export function RphEditor({
                     maxLength={12000}
                     name="materials"
                     onChange={(event) =>
-                      setValues({ ...values, materials: event.target.value })
+                      updateEditorValues((current) => ({
+                        ...current,
+                        materials: event.target.value,
+                      }))
                     }
                     placeholder="Contoh: Bibit tomat, pot kecil, tanah, sekop anak, dan alat siram."
                     rows={3}
@@ -568,7 +1300,7 @@ export function RphEditor({
             </div>
           </Step>
         )}
-        {currentStage === 3 && <Step title="4. Asesmen" disabled={pending}>{textarea("assessmentFocus", "Fokus asesmen")}<p className="text-sm font-semibold">Teknik asesmen</p><div className="grid gap-2 sm:grid-cols-2">{techniques.map((technique) => <label className="flex min-h-10 items-center gap-2.5 text-sm" key={technique}><input checked={selectedTechniques.includes(technique)} className="size-4 accent-[#0F5C58]" name="assessmentTechniques" onChange={(event) => setValues({ ...values, assessmentTechniques: (event.target.checked ? [...selectedTechniques, technique] : selectedTechniques.filter((value) => value !== technique)).join(", ") })} type="checkbox" value={technique} />{technique}</label>)}</div></Step>}
+        {currentStage === 3 && <Step title="4. Asesmen" disabled={pending}>{textarea("assessmentFocus", "Fokus asesmen")}<p className="text-sm font-semibold">Teknik asesmen</p><div className="grid gap-2 sm:grid-cols-2">{techniques.map((technique) => <label className="flex min-h-10 items-center gap-2.5 text-sm" key={technique}><input checked={selectedTechniques.includes(technique)} className="size-4 accent-[#0F5C58]" name="assessmentTechniques" onChange={(event) => updateEditorValues((current) => ({ ...current, assessmentTechniques: (event.target.checked ? [...selectedTechniques, technique] : selectedTechniques.filter((value) => value !== technique)).join(", ") }))} type="checkbox" value={technique} />{technique}</label>)}</div></Step>}
         {currentStage === 4 && <Step title="5. Tinjau & simpan" disabled={pending}>
           <p className="text-sm text-slate-700">{ready ? "Semua komponen inti sudah lengkap dan siap disimpan." : "Lengkapi tujuan aktif, kegiatan inti, dan fokus asesmen sebelum menandai siap. Draf boleh belum lengkap."}</p>
           <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 sm:text-sm"><li>{selected.length} tujuan dipilih</li><li>Kegiatan inti: {hasMainActivities ? "Terisi" : "Belum diisi"}</li><li>Fokus asesmen: {values.assessmentFocus.trim() ? "Terisi" : "Belum diisi"}</li></ul>
@@ -580,8 +1312,8 @@ export function RphEditor({
           </div>
         </Step>}
         <div className="sticky bottom-[4.35rem] z-20 -mx-3 mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-stone-200 bg-white/95 px-3 py-2.5 backdrop-blur-xs sm:static sm:mx-0 sm:bg-transparent sm:px-0 sm:pt-4 sm:pb-0 sm:backdrop-blur-none md:bottom-0">
-          <button className={buttonClass} disabled={pending || currentStage === 0} onClick={() => setCurrentStage((stage) => Math.max(0, stage - 1))} type="button">Kembali</button>
-          {currentStage < stageLabels.length - 1 && <button className={`${buttonClass} border-transparent bg-gradient-to-r from-[#0F5C58] to-[#17857E] text-white hover:brightness-105`} disabled={pending} onClick={() => setCurrentStage((stage) => Math.min(stageLabels.length - 1, stage + 1))} type="button">Lanjut</button>}
+          <button className={buttonClass} disabled={pending || currentStage === 0} onClick={() => navigateStage((stage) => Math.max(0, stage - 1))} type="button">Kembali</button>
+          {currentStage < stageLabels.length - 1 && <button className={`${buttonClass} border-transparent bg-gradient-to-r from-[#0F5C58] to-[#17857E] text-white hover:brightness-105`} disabled={pending} onClick={() => navigateStage((stage) => Math.min(stageLabels.length - 1, stage + 1))} type="button">Lanjut</button>}
         </div>
       </form>
     </div>
@@ -589,7 +1321,7 @@ export function RphEditor({
     {savedId && (
       <details className="group rounded-2xl border border-stone-200/90 bg-white shadow-xs">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-slate-800 hover:bg-stone-50/70 sm:text-sm">
-          <span>Opsi lanjutan (Duplikasi &amp; Arsip)</span>
+          <span>Opsi lanjutan (Duplikasi &amp; Hapus)</span>
           <span className="text-xs font-medium text-[#0F5C58] group-open:hidden">Buka</span>
           <span className="hidden text-xs font-medium text-stone-500 group-open:inline">Tutup</span>
         </summary>
@@ -601,13 +1333,13 @@ export function RphEditor({
           </div>
           <div className="flex flex-wrap gap-2.5">
             <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await duplicatePlan({ planId: savedId, date: duplicateDate, session: duplicateSession }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } router.replace(`/rph/${encodeURIComponent(result.value.id)}`); router.refresh(); })} type="button">Duplikasi RPH</button>
-            {status !== "ARCHIVED" && <button className={`${buttonClass} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={pending} onClick={() => setConfirmation(true)} type="button">Arsipkan RPH</button>}
+            <button className={`${buttonClass} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={pending} onClick={() => setConfirmation(true)} type="button">Hapus RPH</button>
           </div>
           {confirmation && (
-            <div aria-label="Konfirmasi arsip" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm" role="group">
-              <p>Arsipkan RPH ini? Rencana tetap dapat dilihat dan dicetak.</p>
+            <div aria-label="Konfirmasi hapus" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm" role="group">
+              <p>Pindahkan RPH ini ke Tempat Sampah? Anda dapat memulihkannya dalam 30 hari.</p>
               <div className="flex flex-wrap gap-2">
-                <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await archivePlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } setStatus("ARCHIVED"); setConfirmation(false); setFeedback({ message: "RPH berhasil diarsipkan.", failed: false }); router.refresh(); })} type="button">Ya, arsipkan</button>
+                <button className={buttonClass} disabled={pending} onClick={() => run(async () => { clearPendingSyncTimers(); const result = await trashPlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } dirtyRef.current = false; clearAllScopedLocalDrafts(savedId); setConfirmation(false); router.replace("/rph"); router.refresh(); })} type="button">Ya, hapus</button>
                 <button className={buttonClass} disabled={pending} onClick={() => setConfirmation(false)} type="button">Batal</button>
               </div>
             </div>

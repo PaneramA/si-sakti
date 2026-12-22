@@ -1,6 +1,7 @@
 import { RphList, isRphHubMode, parseRphFilters } from "../../../components/rph/rph-list";
 import { guardPage } from "../../../lib/core/page-guard";
 import {
+  countTrashedRphPlans,
   getRphAccess,
   listRphGroups,
   listRphGroupsWithStats,
@@ -13,7 +14,7 @@ export default async function RphPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { access, filters, plans, groups, groupSummaries } = await guardPage(
+  const { access, filters, plans, groups, groupSummaries, trashedCount } = await guardPage(
     async () => {
       const filters = parseRphFilters(await searchParams);
       if (isRphHubMode(filters)) {
@@ -21,12 +22,14 @@ export default async function RphPage({
           getRphAccess(),
           listRphGroupsWithStats(),
         ]);
+        const trashedCount = await countTrashedRphPlans({ skipPurge: true });
         return {
           access,
           filters,
           plans: [],
           groups: groupSummaries.map(({ id, name }) => ({ id, name })),
           groupSummaries,
+          trashedCount,
         };
       }
 
@@ -35,6 +38,7 @@ export default async function RphPage({
         listRphPlans(filters),
         listRphGroups(),
       ]);
+      const trashedCount = await countTrashedRphPlans({ skipPurge: true });
       return {
         access,
         filters,
@@ -44,7 +48,7 @@ export default async function RphPage({
           session: plan.session,
           theme: plan.theme,
           subtheme: plan.subtheme,
-          status: plan.status,
+          status: plan.status === "ARCHIVED" ? "READY" : plan.status,
           creatorMembershipId: plan.creatorMembershipId,
           creatorName: plan.creatorMembership.user.name,
           learningGroup: {
@@ -54,6 +58,7 @@ export default async function RphPage({
         })),
         groups,
         groupSummaries: [],
+        trashedCount,
       };
     },
     { catchErrors: [RphAuthorizationError] },
@@ -61,6 +66,7 @@ export default async function RphPage({
 
   return (
     <RphList
+      actorMembershipId={access.membershipId}
       canManagePlan={access.canManagePlan}
       canManageSettings={access.canManageSettings}
       currentMembershipId={access.membershipId}
@@ -68,6 +74,8 @@ export default async function RphPage({
       groupSummaries={groupSummaries}
       groups={groups}
       plans={plans}
+      schoolId={access.membership.schoolId}
+      trashedCount={trashedCount}
     />
   );
 }

@@ -3,6 +3,7 @@ import { z } from "zod";
 export type RphActivityItem = {
   time: string;
   activity: string;
+  imageFileId?: string;
 };
 
 export const MAX_ACTIVITY_ROWS = 50;
@@ -30,23 +31,53 @@ export const activityItemSchema = z
         "Format jam kegiatan harus JJ:MM.",
       ),
     activity: z.string().trim().max(1_000),
+    imageFileId: z
+      .string()
+      .trim()
+      .max(128)
+      .optional()
+      .transform((value) => (value ? value : undefined)),
   })
   .superRefine((item, ctx) => {
-    if (item.time !== "" && item.activity === "") {
+    if (item.time !== "" && item.activity === "" && !item.imageFileId) {
       ctx.addIssue({
         code: "custom",
         path: ["activity"],
         message: "Isi uraian kegiatan untuk baris yang memiliki jam.",
       });
     }
+  })
+  .transform((item) => {
+    const normalized: RphActivityItem = {
+      time: item.time,
+      activity: item.activity,
+    };
+    if (item.imageFileId) {
+      normalized.imageFileId = item.imageFileId;
+    }
+    return normalized;
   });
 
 export const activityListSchema = z
   .array(activityItemSchema)
   .max(MAX_ACTIVITY_ROWS, `Maksimal ${MAX_ACTIVITY_ROWS} baris kegiatan per bagian.`)
   .transform((items) =>
-    items.filter((item) => item.time !== "" || item.activity !== ""),
+    items.filter(
+      (item) => item.time !== "" || item.activity !== "" || Boolean(item.imageFileId),
+    ),
   );
+
+export function collectActivityImageFileIds(
+  items: readonly RphActivityItem[],
+): string[] {
+  return Array.from(
+    new Set(
+      items
+        .map((item) => item.imageFileId?.trim() ?? "")
+        .filter(Boolean),
+    ),
+  );
+}
 
 export function parseActivityTextToItems(text: string): RphActivityItem[] {
   if (!text.trim()) return [];

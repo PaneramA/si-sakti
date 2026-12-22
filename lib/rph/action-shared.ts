@@ -75,6 +75,7 @@ export function jakartaDateOnly(now = new Date()): Date {
 
 export function refreshRph(planId?: string) {
   revalidatePath("/rph");
+  revalidatePath("/rph/trash");
   revalidatePath("/rph/new");
   revalidatePath("/rph/settings");
   revalidatePath("/students/classes");

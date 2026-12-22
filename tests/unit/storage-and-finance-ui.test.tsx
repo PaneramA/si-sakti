@@ -258,5 +258,42 @@ describe("Storage policy, Finance UI, and Inventory UI", () => {
     );
     expect(rphAttachHtml).toContain("85%");
     expect(rphAttachHtml).toContain("Peringatan");
+
+    const inlineAttachHtml = renderToStaticMarkup(
+      <RphAttachmentsPanel
+        canEdit={true}
+        initialAttachments={[
+          {
+            id: "att-inline",
+            fileId: "file-inline",
+            originalName: "foto-inti.webp",
+            mimeType: "image/webp",
+            sizeBytes: 12000,
+            inlineActivity: true,
+          },
+          {
+            id: "att-regular",
+            fileId: "file-regular",
+            originalName: "panduan.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 24000,
+            inlineActivity: false,
+          },
+        ]}
+        initialUsage={{
+          usedBytes: 36000,
+          quotaBytes: 1_000_000,
+          maxUploadBytes: 500_000,
+          percentUsed: 4,
+          nearQuotaWarning: false,
+        }}
+        planId="plan-1"
+      />,
+    );
+    expect(inlineAttachHtml).toContain("Dipakai di Kegiatan inti");
+    expect(inlineAttachHtml).toContain("Hapus lewat Kegiatan inti");
+    expect(inlineAttachHtml).toContain(">Hapus</button>");
+    const deleteButtons = inlineAttachHtml.match(/>Hapus<\/button>/g) ?? [];
+    expect(deleteButtons).toHaveLength(1);
   });
 });

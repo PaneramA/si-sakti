@@ -52,9 +52,11 @@ export default async function NewRphPage({
           <p className="text-xs text-stone-600 sm:text-sm">Mulai dari draf, lalu lengkapi lima langkah pembelajaran.</p>
         </header>
         <RphEditor
+          actorMembershipId={data.access.membershipId}
           defaultLearningGroupId={defaultLearningGroupId}
           groups={data.groups}
           objectives={data.objectives}
+          schoolId={data.access.membership.schoolId}
           templates={data.templates}
           today={today}
         />

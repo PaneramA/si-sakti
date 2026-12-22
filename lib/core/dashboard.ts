@@ -176,8 +176,12 @@ export async function getSchoolDashboardStats(
     ] = await Promise.all([
       db.student.count({ where: { schoolId, status: "ACTIVE" } }),
       db.schoolClass.count({ where: { schoolId } }),
-      db.rphPlan.count({ where: { schoolId, status: { in: ["READY", "DONE"] } } }),
-      db.rphPlan.count({ where: { schoolId, status: "DRAFT" } }),
+      db.rphPlan.count({
+        where: { schoolId, trashedAt: null, status: { in: ["READY", "DONE"] } },
+      }),
+      db.rphPlan.count({
+        where: { schoolId, trashedAt: null, status: "DRAFT" },
+      }),
       canSeeFinance
         ? db.studentBill.count({
             where: { schoolId, status: { in: ["UNPAID", "PARTIAL"] } },
@@ -238,6 +242,7 @@ export async function getSchoolDashboardStats(
       ? db.rphPlan.count({
           where: {
             schoolId,
+            trashedAt: null,
             creatorMembershipId: teacherMembership.id,
             status: { in: ["READY", "DONE"] },
           },
@@ -247,6 +252,7 @@ export async function getSchoolDashboardStats(
       ? db.rphPlan.count({
           where: {
             schoolId,
+            trashedAt: null,
             creatorMembershipId: teacherMembership.id,
             status: "DRAFT",
           },

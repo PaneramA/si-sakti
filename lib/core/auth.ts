@@ -109,6 +109,12 @@ export const auth = betterAuth({
   database: prismaAdapter(db, {
     provider: "postgresql",
   }),
+  session: {
+    cookieCache: {
+      enabled: true,
+      maxAge: 60,
+    },
+  },
   rateLimit: {
     window: 60,
     max: 120,
@@ -135,7 +141,7 @@ export const auth = betterAuth({
     enabled: true,
     disableSignUp: true,
     password: {
-      hash: (password) => hash(password, 12),
+      hash: (password) => hash(password, 10),
       verify: ({ hash: passwordHash, password }) =>
         compare(password, passwordHash),
     },

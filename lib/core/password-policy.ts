@@ -11,5 +11,5 @@ export const passwordSchema = z.string().min(12, "Kata sandi minimal 12 karakter
 );
 
 export async function hashControlledPassword(password: string) {
-  return hash(passwordSchema.parse(password), 12);
+  return hash(passwordSchema.parse(password), 10);
 }

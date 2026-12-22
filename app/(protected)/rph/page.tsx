@@ -32,7 +32,10 @@ export default async function RphPage({
 
       const [access, rawPlans, groups] = await Promise.all([
         getRphAccess(),
-        listRphPlans(filters),
+        listRphPlans({
+          ...filters,
+          status: filters.status === "ARCHIVED" ? undefined : filters.status,
+        }),
         listRphGroups(),
       ]);
       return {

@@ -46,7 +46,6 @@ const groupSummaries = [
     draftCount: 1,
     readyCount: 1,
     doneCount: 0,
-    archivedCount: 0,
   },
   {
     id: "group-1",
@@ -56,7 +55,6 @@ const groupSummaries = [
     draftCount: 1,
     readyCount: 2,
     doneCount: 2,
-    archivedCount: 0,
   },
 ];
 

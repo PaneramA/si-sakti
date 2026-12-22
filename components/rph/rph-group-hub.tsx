@@ -90,11 +90,6 @@ export function RphGroupHub({
                   <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-emerald-800">
                     {group.doneCount} Selesai
                   </span>
-                  {group.archivedCount > 0 && (
-                    <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800">
-                      {group.archivedCount} Arsip
-                    </span>
-                  )}
                 </div>
               </div>
 

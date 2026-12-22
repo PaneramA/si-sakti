@@ -4,8 +4,15 @@ import { z } from "zod";
 import { db } from "../core/db";
 import { resolveModuleContext } from "../core/guards";
 import type { ActiveMembership } from "../core/permissions";
-import { getSchoolStorageUsage } from "../core/storage";
+import {
+  deleteUnreferencedStorageFiles,
+  getSchoolStorageUsage,
+  unlinkStorageFiles,
+} from "../core/storage";
 import { withResolvedActivityItems } from "./activities";
+
+export const RPH_TRASH_RETENTION_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type RphAccess = {
   membership: ActiveMembership;
@@ -56,14 +63,17 @@ export class RphPlanConflictError extends Error {
   }
 }
 
-export class RphPlanArchivedError extends Error {
-  readonly code = "RPH_PLAN_ARCHIVED";
+export class RphPlanTrashedError extends Error {
+  readonly code = "RPH_PLAN_TRASHED";
 
   constructor() {
-    super("RPH yang sudah diarsipkan hanya dapat dilihat dan dicetak.");
-    this.name = "RphPlanArchivedError";
+    super("RPH berada di Tempat Sampah. Pulihkan terlebih dahulu untuk mengubahnya.");
+    this.name = "RphPlanTrashedError";
   }
 }
+
+/** @deprecated Replaced by RphPlanTrashedError during Task 4 rollout. */
+export const RphPlanArchivedError = RphPlanTrashedError;
 
 export class RphPlanStatusTransitionError extends Error {
   readonly code = "RPH_INVALID_STATUS_TRANSITION";
@@ -155,9 +165,52 @@ export async function getRphAccess(): Promise<RphAccess> {
   };
 }
 
+export async function purgeExpiredTrashedRphPlans(
+  schoolId: string,
+  now = new Date(),
+): Promise<number> {
+  const cutoff = new Date(now.getTime() - RPH_TRASH_RETENTION_DAYS * DAY_MS);
+
+  const { purgedCount, storageKeysToUnlink } = await db.$transaction(async (tx) => {
+    const expiredPlans = await tx.rphPlan.findMany({
+      where: {
+        schoolId,
+        trashedAt: { lte: cutoff },
+      },
+      select: {
+        id: true,
+        attachments: { select: { fileId: true } },
+      },
+    });
+    if (expiredPlans.length === 0) {
+      return { purgedCount: 0, storageKeysToUnlink: [] as string[] };
+    }
+
+    const planIds = expiredPlans.map(({ id }) => id);
+    const candidateFileIds = expiredPlans.flatMap(({ attachments }) =>
+      attachments.map(({ fileId }) => fileId),
+    );
+
+    await tx.rphPlan.deleteMany({
+      where: { schoolId, id: { in: planIds } },
+    });
+
+    const keys = await deleteUnreferencedStorageFiles(
+      tx,
+      schoolId,
+      candidateFileIds,
+    );
+
+    return { purgedCount: planIds.length, storageKeysToUnlink: keys };
+  });
+
+  await unlinkStorageFiles(storageKeysToUnlink);
+  return purgedCount;
+}
+
 const listInputSchema = z
   .object({
-    status: z.enum(["DRAFT", "READY", "DONE", "ARCHIVED"]).optional(),
+    status: z.enum(["DRAFT", "READY", "DONE"]).optional(),
     learningGroupId: z.string().trim().min(1).max(128).optional(),
     from: z.date().refine((value) => !Number.isNaN(value.getTime())).optional(),
     to: z.date().refine((value) => !Number.isNaN(value.getTime())).optional(),
@@ -166,7 +219,7 @@ const listInputSchema = z
   .optional();
 
 export async function listRphPlans(input?: {
-  status?: RphPlanStatus;
+  status?: Exclude<RphPlanStatus, "ARCHIVED">;
   learningGroupId?: string;
   from?: Date;
   to?: Date;
@@ -174,6 +227,7 @@ export async function listRphPlans(input?: {
 }) {
   const parsed = listInputSchema.parse(input) ?? {};
   const context = await requireRphContext();
+  await purgeExpiredTrashedRphPlans(context.membership.schoolId);
   const date = parsed.from || parsed.to
     ? { gte: parsed.from, lte: parsed.to }
     : undefined;
@@ -181,9 +235,10 @@ export async function listRphPlans(input?: {
   return db.rphPlan.findMany({
     where: {
       schoolId: context.membership.schoolId,
+      trashedAt: null,
       creatorMembershipId:
         parsed.scope === "mine" ? context.membershipId : undefined,
-      status: parsed.status,
+      status: parsed.status ?? { not: "ARCHIVED" },
       learningGroupId: parsed.learningGroupId,
       date,
     },
@@ -216,7 +271,6 @@ export type RphGroupSummary = {
   draftCount: number;
   readyCount: number;
   doneCount: number;
-  archivedCount: number;
 };
 
 export async function listRphGroups(): Promise<Array<{ id: string; name: string }>> {
@@ -231,6 +285,7 @@ export async function listRphGroups(): Promise<Array<{ id: string; name: string 
 export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
   const context = await requireRphContext();
   const schoolId = context.membership.schoolId;
+  await purgeExpiredTrashedRphPlans(schoolId);
   const [groups, counts] = await Promise.all([
     db.learningGroup.findMany({
       where: { schoolId },
@@ -239,7 +294,7 @@ export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
     }),
     db.rphPlan.groupBy({
       by: ["learningGroupId", "status"],
-      where: { schoolId },
+      where: { schoolId, trashedAt: null, status: { not: "ARCHIVED" } },
       _count: { _all: true },
     }),
   ]);
@@ -248,7 +303,7 @@ export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
     string,
     Pick<
       RphGroupSummary,
-      "totalPlans" | "draftCount" | "readyCount" | "doneCount" | "archivedCount"
+      "totalPlans" | "draftCount" | "readyCount" | "doneCount"
     >
   >();
 
@@ -258,14 +313,12 @@ export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
       draftCount: 0,
       readyCount: 0,
       doneCount: 0,
-      archivedCount: 0,
     };
     const count = row._count._all;
     entry.totalPlans += count;
     if (row.status === "DRAFT") entry.draftCount += count;
     else if (row.status === "READY") entry.readyCount += count;
     else if (row.status === "DONE") entry.doneCount += count;
-    else if (row.status === "ARCHIVED") entry.archivedCount += count;
     statsByGroup.set(row.learningGroupId, entry);
   }
 
@@ -276,9 +329,104 @@ export async function listRphGroupsWithStats(): Promise<RphGroupSummary[]> {
       draftCount: 0,
       readyCount: 0,
       doneCount: 0,
-      archivedCount: 0,
     }),
   }));
+}
+
+export type TrashedRphPlanSummary = {
+  id: string;
+  theme: string;
+  subtheme: string;
+  date: string;
+  session: string;
+  groupName: string;
+  creatorMembershipId: string;
+  creatorName: string;
+  previousStatus: Exclude<RphPlanStatus, "ARCHIVED">;
+  trashedAt: string;
+  daysRemaining: number;
+};
+
+export async function countTrashedRphPlans(): Promise<number> {
+  const context = await requireRphContext();
+  if (!context.canManagePlan && !context.canManageSettings) {
+    return 0;
+  }
+  const schoolId = context.membership.schoolId;
+  await purgeExpiredTrashedRphPlans(schoolId);
+  return db.rphPlan.count({
+    where: {
+      schoolId,
+      trashedAt: { not: null },
+      creatorMembershipId: context.canManageSettings
+        ? undefined
+        : context.membershipId,
+    },
+  });
+}
+
+export async function listTrashedRphPlans(
+  now = new Date(),
+): Promise<TrashedRphPlanSummary[]> {
+  const context = await requireRphContext();
+  if (!context.canManagePlan && !context.canManageSettings) {
+    throw new RphAuthorizationError(
+      "RPH_MANAGE_REQUIRED",
+      "Izin kelola RPH atau Kepala Sekolah diperlukan untuk membuka tempat sampah.",
+    );
+  }
+  const schoolId = context.membership.schoolId;
+  await purgeExpiredTrashedRphPlans(schoolId, now);
+
+  const rows = await db.rphPlan.findMany({
+    where: {
+      schoolId,
+      trashedAt: { not: null },
+      creatorMembershipId: context.canManageSettings
+        ? undefined
+        : context.membershipId,
+    },
+    orderBy: [{ trashedAt: "desc" }, { updatedAt: "desc" }],
+    select: {
+      id: true,
+      theme: true,
+      subtheme: true,
+      date: true,
+      session: true,
+      creatorMembershipId: true,
+      previousStatus: true,
+      trashedAt: true,
+      learningGroup: { select: { name: true } },
+      creatorMembership: { select: { user: { select: { name: true } } } },
+    },
+  });
+
+  return rows.map((row) => {
+    const trashedAt = row.trashedAt ?? now;
+    const expiresAtMs = trashedAt.getTime() + RPH_TRASH_RETENTION_DAYS * DAY_MS;
+    const daysRemaining = Math.max(
+      0,
+      Math.ceil((expiresAtMs - now.getTime()) / DAY_MS),
+    );
+    const previousStatus =
+      row.previousStatus && row.previousStatus !== "ARCHIVED"
+        ? row.previousStatus
+        : "DRAFT";
+
+    return {
+      id: row.id,
+      theme: row.theme,
+      subtheme: row.subtheme,
+      date: row.date.toISOString().slice(0, 10),
+      session: row.session,
+      groupName: row.learningGroup.name,
+      creatorMembershipId: row.creatorMembershipId,
+      creatorName: row.creatorMembership.user.name,
+      previousStatus,
+      trashedAt: trashedAt.toISOString(),
+      daysRemaining,
+    };
+  });
 }
 
 export async function getRphEditorData(planId?: string) {
@@ -314,6 +462,7 @@ export async function getRphEditorData(planId?: string) {
           where: {
             id,
             schoolId,
+            trashedAt: null,
           },
           include: {
             learningGroup: true,
@@ -350,6 +499,7 @@ export async function getRphEditorData(planId?: string) {
     context.canManagePlan &&
     (!plan ||
       (plan.creatorMembershipId === context.membershipId &&
+        plan.trashedAt === null &&
         plan.status !== "ARCHIVED"));
   const storageUsage = id && canEditPlan ? await getSchoolStorageUsage(schoolId) : null;
 

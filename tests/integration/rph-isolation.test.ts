@@ -15,12 +15,16 @@ import { DELETE as deleteFileRoute, GET as getFileRoute } from "../../app/api/fi
 import { db } from "../../lib/core/db";
 import { persistSchoolFile, resolveSafeStoragePath } from "../../lib/core/storage";
 import {
+  countTrashedRphPlans,
   getRphAccess,
   getRphEditorData,
   getRphSettingsData,
   listRphGroups,
   listRphGroupsWithStats,
   listRphPlans,
+  listTrashedRphPlans,
+  purgeExpiredTrashedRphPlans,
+  RPH_TRASH_RETENTION_DAYS,
 } from "../../lib/rph/rph";
 
 describe("RPH query isolation", () => {
@@ -246,7 +250,6 @@ describe("RPH query isolation", () => {
         draftCount: 0,
         readyCount: 0,
         doneCount: 0,
-        archivedCount: 0,
       },
       {
         id: groupAId,
@@ -256,7 +259,6 @@ describe("RPH query isolation", () => {
         draftCount: 1,
         readyCount: 1,
         doneCount: 0,
-        archivedCount: 0,
       },
     ]);
   });
@@ -471,5 +473,111 @@ describe("RPH query isolation", () => {
     expect(settings.groups.map(({ id }) => id)).toContain(groupAId);
     expect(settings.groups.every(({ schoolId }) => schoolId === schoolAId)).toBe(true);
     expect(settings.objectives.map(({ code }) => code)).toEqual(["A-01"]);
+  });
+
+  it("excludes trashed plans from active queries, scopes trash visibility by role, and auto-purges expired trash after 30 days", async () => {
+    expect(RPH_TRASH_RETENTION_DAYS).toBe(30);
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-trash-purge-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
+
+    try {
+      const now = new Date("2026-12-22T00:00:00.000Z");
+      const expiredAt = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000);
+      const recentAt = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+
+      const expiredOwnFile = await persistSchoolFile({
+        schoolId: schoolAId,
+        uploaderMembershipId: teacherA.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "expired.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 expired"),
+      });
+      const sharedFile = await persistSchoolFile({
+        schoolId: schoolAId,
+        uploaderMembershipId: teacherA.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "shared.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 shared"),
+      });
+
+      const [expiredAssetRow, sharedAssetRow] = await Promise.all([
+        db.fileAsset.findUniqueOrThrow({
+          where: { id: expiredOwnFile.id },
+          select: { storageKey: true },
+        }),
+        db.fileAsset.findUniqueOrThrow({
+          where: { id: sharedFile.id },
+          select: { storageKey: true },
+        }),
+      ]);
+
+      const expiredTeacherPlan = await plan(
+        schoolAId,
+        groupAId,
+        teacherA.membershipId,
+        "2026-10-10",
+        "Pagi",
+        "RPH Kedaluwarsa",
+      );
+      await db.rphAttachment.createMany({
+        data: [
+          { schoolId: schoolAId, planId: expiredTeacherPlan.id, fileId: expiredOwnFile.id, inlineActivity: true },
+          { schoolId: schoolAId, planId: expiredTeacherPlan.id, fileId: sharedFile.id, inlineActivity: true },
+          { schoolId: schoolAId, planId: planAId, fileId: sharedFile.id, inlineActivity: true },
+        ],
+      });
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: expiredTeacherPlan.id } },
+        data: { trashedAt: expiredAt, previousStatus: "READY" },
+      });
+
+      // Keep otherTeacherA plan in recent trash (5 days old)
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: otherPlanAId } },
+        data: { trashedAt: recentAt, previousStatus: "READY" },
+      });
+
+      // VIEW-only or peer teacher cannot see peer's recent trash; principal sees school trash before expiry
+      actAs(principalA);
+      const beforePurgePrincipal = await listTrashedRphPlans();
+      expect(beforePurgePrincipal.map((p) => p.id)).toContain(otherPlanAId);
+      expect(beforePurgePrincipal.find((p) => p.id === otherPlanAId)?.daysRemaining).toBeGreaterThanOrEqual(24);
+      expect(beforePurgePrincipal.map((p) => p.id)).not.toContain(planBId);
+      // Expired plan was already auto-purged when listing trash
+      expect(beforePurgePrincipal.map((p) => p.id)).not.toContain(expiredTeacherPlan.id);
+      expect(await db.rphPlan.findUnique({ where: { id: expiredTeacherPlan.id } })).toBeNull();
+      // Orphaned expired disk file removed, shared disk file preserved!
+      expect(await db.fileAsset.findUnique({ where: { id: expiredOwnFile.id } })).toBeNull();
+      await expect(access(resolveSafeStoragePath(expiredAssetRow.storageKey))).rejects.toThrow();
+      expect(await db.fileAsset.findUnique({ where: { id: sharedFile.id } })).not.toBeNull();
+      await expect(access(resolveSafeStoragePath(sharedAssetRow.storageKey))).resolves.toBeUndefined();
+
+      // teacherA sees 0 trashed plans now (their expired one purged; peer's recent trash hidden from teacherA)
+      actAs(teacherA);
+      expect(await countTrashedRphPlans()).toBe(0);
+      expect(await listTrashedRphPlans()).toEqual([]);
+
+      // Move planAId to recent trash -> active list & group hub omit trashed plans
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+      });
+      expect(await listRphPlans()).toEqual([]);
+      expect(await countTrashedRphPlans()).toBe(1);
+      await expect(getRphEditorData(planAId)).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+      expect(await purgeExpiredTrashedRphPlans(schoolAId)).toBe(0);
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
+      await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

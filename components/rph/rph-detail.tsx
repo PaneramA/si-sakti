@@ -278,13 +278,27 @@ function ActivityDetailSection({
         <ul className="mt-2 divide-y divide-stone-100 text-sm leading-6 text-slate-800">
           {resolved.map((item, index) => (
             <li
-              className="flex items-baseline gap-3 py-1.5 first:pt-0 last:pb-0"
+              className="break-inside-avoid py-2 first:pt-0 last:pb-0"
               key={`${title}-${index}`}
             >
-              <span className="w-14 shrink-0 font-mono text-xs font-bold text-[#0F5C58]">
-                {item.time || "—"}
-              </span>
-              <span className="min-w-0 flex-1 break-words">{item.activity}</span>
+              <div className="flex items-baseline gap-3">
+                <span className="w-14 shrink-0 font-mono text-xs font-bold text-[#0F5C58]">
+                  {item.time || "—"}
+                </span>
+                <span className="min-w-0 flex-1 break-words">
+                  {item.activity || (item.imageFileId ? "Dokumentasi kegiatan" : "")}
+                </span>
+              </div>
+              {item.imageFileId && (
+                <figure className="mt-2 sm:pl-[4.25rem]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    alt={`Dokumentasi ${title} ${index + 1}`}
+                    className="max-h-44 max-w-full rounded-xl border border-stone-200 bg-stone-50 object-contain"
+                    src={`/api/files/${encodeURIComponent(item.imageFileId)}`}
+                  />
+                </figure>
+              )}
             </li>
           ))}
         </ul>

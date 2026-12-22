@@ -10,6 +10,7 @@ export type RphAttachmentItem = {
   originalName: string;
   mimeType: string;
   sizeBytes: number;
+  inlineActivity?: boolean;
 };
 
 export type StorageUsageDTO = {
@@ -47,7 +48,10 @@ export function RphAttachmentsPanel({
     setBusyId(fileId);
     setError("");
     try {
-      const res = await fetch(`/api/files/${fileId}`, { method: "DELETE" });
+      const res = await fetch(
+        `/api/files/${encodeURIComponent(fileId)}?planId=${encodeURIComponent(planId)}`,
+        { method: "DELETE" },
+      );
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
         throw new Error(body.error ?? "Lampiran gagal dihapus.");
@@ -96,14 +100,21 @@ export function RphAttachmentsPanel({
               key={item.fileId}
               className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-[#FAF8F5]/70 px-4 py-3 text-sm"
             >
-              <a
-                className="font-semibold text-[#0F5C58] underline"
-                href={`/api/files/${item.fileId}`}
-                rel="noreferrer"
-                target="_blank"
-              >
-                {item.originalName}
-              </a>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  className="font-semibold text-[#0F5C58] underline"
+                  href={`/api/files/${item.fileId}`}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  {item.originalName}
+                </a>
+                {item.inlineActivity && (
+                  <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-[#0F5C58] ring-1 ring-teal-200/80">
+                    Dipakai di Kegiatan inti
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-slate-500">{formatBytes(item.sizeBytes)}</span>
                 {canEdit && (

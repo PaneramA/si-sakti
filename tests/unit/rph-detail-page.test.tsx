@@ -146,4 +146,42 @@ describe("archived RPH detail page", () => {
     expect(principalHtml).not.toContain("Duplikat");
     expect(principalHtml).not.toContain(">Edit<");
   });
+
+  it("renders Kegiatan inti row images inline inside break-inside-avoid print containers", async () => {
+    const baseData = await mocks.getRphEditorData();
+    mocks.getRphEditorData.mockResolvedValueOnce({
+      ...baseData,
+      canEditPlan: false,
+      plan: {
+        ...baseData.plan,
+        id: "plan-with-photo",
+        status: "READY",
+        mainActivities: "08:00 — Mengamati tanaman",
+        mainActivityItems: [
+          { time: "08:00", activity: "Mengamati tanaman", imageFileId: "file-webp-42" },
+          { time: "", activity: "", imageFileId: "file-webp-only" },
+        ],
+        attachments: [
+          {
+            id: "att-1",
+            inlineActivity: true,
+            file: {
+              id: "file-webp-42",
+              originalName: "foto-kebun.webp",
+              mimeType: "image/webp",
+              sizeBytes: 24576,
+            },
+          },
+        ],
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-with-photo" }) }),
+    );
+    expect(html).toContain('src="/api/files/file-webp-42"');
+    expect(html).toContain('src="/api/files/file-webp-only"');
+    expect(html).toContain("break-inside-avoid");
+    expect(html).toContain("Dipakai di Kegiatan inti");
+  });
 });

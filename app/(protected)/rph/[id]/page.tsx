@@ -33,12 +33,13 @@ export default async function RphPlanPage({
       objectives: plan.objectives.map(({ objective }) => ({ id: objective.id, code: objective.code, title: objective.title })),
     };
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-    const initialAttachments = (plan.attachments ?? []).map(({ id, file }) => ({
+    const initialAttachments = (plan.attachments ?? []).map(({ id, inlineActivity, file }) => ({
       id,
       fileId: file.id,
       originalName: file.originalName,
       mimeType: file.mimeType,
       sizeBytes: file.sizeBytes,
+      inlineActivity,
     }));
     const editable = data.canEditPlan && plan.status !== "ARCHIVED";
     const openInEditMode = resolvedSearch.edit === "1";

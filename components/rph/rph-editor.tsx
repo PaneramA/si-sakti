@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
-import { archivePlan, duplicatePlan, savePlan } from "../../app/(protected)/rph/workflow-actions";
+import { duplicatePlan, savePlan, trashPlan } from "../../app/(protected)/rph/workflow-actions";
+import { optimizeImageFileIfNeeded } from "../../lib/core/image-optimize";
 import { statusLabels, type PlanStatus } from "./rph-list";
 import {
   formatActivityItemsToText,
@@ -98,7 +99,13 @@ export function RphEditor({
   const [pending, startTransition] = useTransition();
   const busy = useRef(false);
   const [savedId, setSavedId] = useState(plan?.id);
+  const savedIdRef = useRef(savedId);
+  savedIdRef.current = savedId;
+  const draftCreationPromiseRef = useRef<Promise<string> | null>(null);
+  const stagedUploadFileIdsRef = useRef<Set<string>>(new Set());
   const [status, setStatus] = useState<PlanStatus>(plan?.status ?? "DRAFT");
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const [confirmation, setConfirmation] = useState(false);
   const [duplicateDate, setDuplicateDate] = useState(today);
   const [duplicateSession, setDuplicateSession] = useState(plan?.session ?? "Pagi");
@@ -126,6 +133,139 @@ export function RphEditor({
     objectiveIds: plan?.objectiveIds ?? [], status: "DRAFT",
     reflectionSuccess: plan?.reflectionSuccess ?? "", reflectionResponse: plan?.reflectionResponse ?? "", reflectionFollowUp: plan?.reflectionFollowUp ?? "",
   });
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+
+  async function ensureSavedDraftId(): Promise<string> {
+    if (savedIdRef.current) return savedIdRef.current;
+    if (draftCreationPromiseRef.current) return draftCreationPromiseRef.current;
+
+    const createPromise = (async () => {
+      const currentValues = valuesRef.current;
+      if (
+        !currentValues.learningGroupId ||
+        !currentValues.date ||
+        !currentValues.session?.trim() ||
+        currentValues.durationMinutes < 1
+      ) {
+        throw new Error(
+          "Lengkapi kelompok, tanggal, sesi, dan durasi terlebih dahulu sebelum mengunggah foto.",
+        );
+      }
+
+      const result = await savePlan({
+        ...currentValues,
+        id: undefined,
+        status: "DRAFT",
+      });
+      if (!result.ok) {
+        throw new Error(result.message);
+      }
+      savedIdRef.current = result.value.id;
+      setSavedId(result.value.id);
+      setStatus(result.value.status);
+      if (typeof window !== "undefined") {
+        window.history.replaceState(
+          null,
+          "",
+          `/rph/${encodeURIComponent(result.value.id)}`,
+        );
+      }
+      return result.value.id;
+    })();
+
+    draftCreationPromiseRef.current = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      if (draftCreationPromiseRef.current === createPromise) {
+        draftCreationPromiseRef.current = null;
+      }
+    }
+  }
+
+  async function handleUploadRowImage(
+    rowIndex: number,
+    rawFile: File,
+  ): Promise<{ fileId: string }> {
+    const planId = await ensureSavedDraftId();
+    const prepared = await optimizeImageFileIfNeeded(rawFile);
+    const body = new FormData();
+    body.set("scope", "RPH_ATTACHMENT");
+    body.set("planId", planId);
+    body.set("inlineActivity", "1");
+    body.set("file", prepared);
+
+    const response = await fetch("/api/files", { method: "POST", body });
+    const payload = (await response.json()) as {
+      file?: { id: string };
+      error?: string;
+    };
+    if (!response.ok || !payload.file?.id) {
+      throw new Error(payload.error ?? "Foto gagal diunggah.");
+    }
+
+    const uploadedFileId = payload.file.id;
+    const baseItems =
+      valuesRef.current.mainActivityItems.length > 0
+        ? valuesRef.current.mainActivityItems
+        : [{ time: "", activity: "" }];
+    const previousFileId = baseItems[rowIndex]?.imageFileId;
+    const nextItems = baseItems.map((row, index) =>
+      index === rowIndex ? { ...row, imageFileId: uploadedFileId } : row,
+    );
+    const nextValues: EditorValues = {
+      ...valuesRef.current,
+      mainActivityItems: nextItems,
+      mainActivities: formatActivityItemsToText(nextItems),
+    };
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+
+    if (statusRef.current === "DRAFT") {
+      await savePlan({ ...nextValues, id: planId, status: "DRAFT" });
+    } else {
+      stagedUploadFileIdsRef.current.add(uploadedFileId);
+      if (previousFileId && stagedUploadFileIdsRef.current.has(previousFileId)) {
+        stagedUploadFileIdsRef.current.delete(previousFileId);
+        void fetch(
+          `/api/files/${encodeURIComponent(previousFileId)}?planId=${encodeURIComponent(planId)}`,
+          { method: "DELETE" },
+        ).catch(() => undefined);
+      }
+    }
+
+    return { fileId: uploadedFileId };
+  }
+
+  async function handleRemoveRowImage(rowIndex: number, fileId: string) {
+    const planId = savedIdRef.current;
+    const nextItems = valuesRef.current.mainActivityItems.map((row, index) =>
+      index === rowIndex ? { time: row.time, activity: row.activity } : row,
+    );
+    const nextValues: EditorValues = {
+      ...valuesRef.current,
+      mainActivityItems: nextItems,
+      mainActivities: formatActivityItemsToText(nextItems),
+    };
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+
+    if (!planId) return;
+
+    if (statusRef.current === "DRAFT") {
+      await savePlan({ ...nextValues, id: planId, status: "DRAFT" });
+      return;
+    }
+
+    if (stagedUploadFileIdsRef.current.has(fileId)) {
+      stagedUploadFileIdsRef.current.delete(fileId);
+      void fetch(
+        `/api/files/${encodeURIComponent(fileId)}?planId=${encodeURIComponent(planId)}`,
+        { method: "DELETE" },
+      ).catch(() => undefined);
+    }
+  }
 
   function run(operation: () => Promise<void>) {
     if (busy.current) return;
@@ -143,8 +283,10 @@ export function RphEditor({
     const requested = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
     const nextStatus = requested === "READY" || requested === "DONE" ? requested : "DRAFT";
     run(async () => {
-      const result = await savePlan({ ...values, id: savedId, status: nextStatus });
+      const result = await savePlan({ ...values, id: savedIdRef.current, status: nextStatus });
       if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; }
+      stagedUploadFileIdsRef.current.clear();
+      savedIdRef.current = result.value.id;
       setSavedId(result.value.id);
       setStatus(result.value.status);
       setFeedback({ message: "RPH berhasil disimpan.", failed: false });
@@ -227,7 +369,9 @@ export function RphEditor({
   }
 
   const openingFilledCount = (values.openingItems ?? []).filter((item) => item.activity.trim()).length;
-  const mainFilledCount = (values.mainActivityItems ?? []).filter((item) => item.activity.trim()).length;
+  const mainFilledCount = (values.mainActivityItems ?? []).filter(
+    (item) => item.activity.trim() || Boolean(item.imageFileId),
+  ).length;
   const closingFilledCount = (values.closingItems ?? []).filter((item) => item.activity.trim()).length;
   const stageCompletion = [
     Boolean(values.learningGroupId && values.date),
@@ -503,6 +647,7 @@ export function RphEditor({
                 data-activity-section="main"
               >
                 <RphActivityRows
+                  allowRowImages
                   disabled={pending}
                   items={values.mainActivityItems ?? []}
                   label="Kegiatan inti"
@@ -514,6 +659,8 @@ export function RphEditor({
                       mainActivities: formatActivityItemsToText(items),
                     }))
                   }
+                  onRemoveRowImage={handleRemoveRowImage}
+                  onUploadRowImage={handleUploadRowImage}
                   subtitle="Rangkaian aktivitas belajar utama (wajib diisi untuk status siap digunakan)."
                   tone="teal"
                 />
@@ -589,7 +736,7 @@ export function RphEditor({
     {savedId && (
       <details className="group rounded-2xl border border-stone-200/90 bg-white shadow-xs">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-slate-800 hover:bg-stone-50/70 sm:text-sm">
-          <span>Opsi lanjutan (Duplikasi &amp; Arsip)</span>
+          <span>Opsi lanjutan (Duplikasi &amp; Hapus)</span>
           <span className="text-xs font-medium text-[#0F5C58] group-open:hidden">Buka</span>
           <span className="hidden text-xs font-medium text-stone-500 group-open:inline">Tutup</span>
         </summary>
@@ -601,13 +748,13 @@ export function RphEditor({
           </div>
           <div className="flex flex-wrap gap-2.5">
             <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await duplicatePlan({ planId: savedId, date: duplicateDate, session: duplicateSession }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } router.replace(`/rph/${encodeURIComponent(result.value.id)}`); router.refresh(); })} type="button">Duplikasi RPH</button>
-            {status !== "ARCHIVED" && <button className={`${buttonClass} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={pending} onClick={() => setConfirmation(true)} type="button">Arsipkan RPH</button>}
+            <button className={`${buttonClass} border-rose-200 text-rose-700 hover:bg-rose-50`} disabled={pending} onClick={() => setConfirmation(true)} type="button">Hapus RPH</button>
           </div>
           {confirmation && (
-            <div aria-label="Konfirmasi arsip" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm" role="group">
-              <p>Arsipkan RPH ini? Rencana tetap dapat dilihat dan dicetak.</p>
+            <div aria-label="Konfirmasi hapus" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm" role="group">
+              <p>Pindahkan RPH ini ke Tempat Sampah? Anda dapat memulihkannya dalam 30 hari.</p>
               <div className="flex flex-wrap gap-2">
-                <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await archivePlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } setStatus("ARCHIVED"); setConfirmation(false); setFeedback({ message: "RPH berhasil diarsipkan.", failed: false }); router.refresh(); })} type="button">Ya, arsipkan</button>
+                <button className={buttonClass} disabled={pending} onClick={() => run(async () => { const result = await trashPlan({ planId: savedId }); if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; } setConfirmation(false); router.replace("/rph"); router.refresh(); })} type="button">Ya, hapus</button>
                 <button className={buttonClass} disabled={pending} onClick={() => setConfirmation(false)} type="button">Batal</button>
               </div>
             </div>

@@ -45,8 +45,8 @@ export default async function RphPlanPage({
     const initialEditing = editable && (plan.status === "DRAFT" || openInEditMode);
 
     return (
-      <div className="rph-page w-full px-4 py-5 sm:px-6 lg:px-8">
-        <div className="w-full space-y-5">
+      <div className="rph-page w-full min-w-0 px-2.5 py-3 sm:px-5 sm:py-5 lg:px-8">
+        <div className="w-full min-w-0 space-y-3.5 sm:space-y-5">
           <nav className="flex flex-wrap items-center justify-between gap-3" data-print-hidden>
             <Link className="text-sm font-semibold text-[#0F5C58] hover:underline" href="/rph">
               ← Kembali ke RPH

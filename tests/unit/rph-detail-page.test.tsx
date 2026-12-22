@@ -97,6 +97,9 @@ describe("archived RPH detail page", () => {
     );
     expect(editingHtml).toContain("Editor RPH");
     expect(editingHtml).toContain("Tutup editor");
+    expect(editingHtml).toContain("Edit RPH");
+    expect(editingHtml).toContain("Pratinjau");
+    expect(editingHtml).toMatch(/id="rph-editor-column"[^>]*min-w-0|class="[^"]*min-w-0[^"]*"[^>]*id="rph-editor-column"/);
   });
 
   it("renders Duplikat on peer read-only detail view for MANAGE teachers and Pindah kelompok for principals", async () => {

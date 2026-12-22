@@ -42,14 +42,14 @@ export default async function NewRphPage({
   }).format(new Date());
 
   return (
-    <div className="w-full px-4 py-5 sm:px-6 lg:px-8">
-      <div className="w-full space-y-5">
-        <header className="space-y-2">
+    <div className="w-full min-w-0 px-2.5 py-3 sm:px-5 sm:py-5 lg:px-8">
+      <div className="w-full min-w-0 space-y-3.5 sm:space-y-5">
+        <header className="space-y-1.5 sm:space-y-2">
           <Link className="text-sm font-semibold text-[#0F5C58] hover:underline" href={backHref}>
             ← Kembali ke RPH
           </Link>
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">Buat RPH</h1>
-          <p className="text-stone-600">Mulai dari draf, lalu lengkapi lima langkah pembelajaran.</p>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">Buat RPH</h1>
+          <p className="text-xs text-stone-600 sm:text-sm">Mulai dari draf, lalu lengkapi lima langkah pembelajaran.</p>
         </header>
         <RphEditor
           defaultLearningGroupId={defaultLearningGroupId}

@@ -148,6 +148,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       const editor = teacherPage.getByRole("region", { name: "Editor RPH" });
       await expect(editor.getByRole("heading", { name: "RPH baru" })).toBeVisible();
       await expect(editor.getByRole("group", { name: "1. Identitas", exact: true })).toBeVisible();
+      if (viewport.width < 640) {
+        await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
+        const nextBox = await editor.getByRole("button", { name: "Lanjut" }).boundingBox();
+        expect(nextBox).not.toBeNull();
+        expect(nextBox!.x + nextBox!.width).toBeLessThanOrEqual(viewport.width);
+      }
       await editor.getByRole("combobox", { name: /^Kelompok/ }).selectOption({ label: groupName });
       await editor.getByLabel("Tanggal", { exact: true }).fill("2026-09-22");
       await editor.getByLabel("Sesi", { exact: true }).fill(session);
@@ -172,6 +178,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(editor.getByRole("group", { name: "3. Kegiatan", exact: true })).toBeVisible();
       await expect(editor.getByLabel("Jam Kegiatan pembuka 1")).toHaveValue("07:30");
       await expect(editor.getByLabel("Uraian Kegiatan pembuka 1")).toHaveValue("Bernyanyi lalu berdoa.");
+      if (viewport.width < 640) {
+        await editor
+          .getByRole("group", { name: "Subbagian kegiatan RPH" })
+          .getByRole("button", { name: /Inti/ })
+          .click();
+      }
       await editor.getByLabel("Uraian Kegiatan inti 1").fill("Anak bergiliran menanam dan menyiram bibit.");
       await editor.getByRole("group", { name: "Kegiatan inti", exact: true }).getByRole("button", { name: "Tambah baris" }).click();
       await editor.getByLabel("Jam Kegiatan inti 2").selectOption("08:45");
@@ -192,6 +204,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(teacherPage).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
       const detailUrl = teacherPage.url();
       const detail = teacherPage.getByRole("article");
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(detail.getByText("Draf", { exact: true })).toBeVisible();
       await teacherPage.reload();
       await editor.getByRole("button", { name: "Lanjut" }).click();
@@ -211,6 +229,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await editor.getByRole("button", { name: "Lanjut" }).click();
       await editor.getByRole("button", { name: "Lanjut" }).click();
       await editor.getByRole("button", { name: "Tandai siap digunakan" }).click();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(detail.getByText("Siap digunakan", { exact: true })).toBeVisible();
       await expect(detail.getByText("07:30", { exact: true })).toBeVisible();
       await expect(detail.getByText("08:45", { exact: true })).toBeVisible();
@@ -241,14 +265,44 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await editor.getByRole("button", { name: "Lanjut" }).click();
       await editor.getByRole("button", { name: "Lanjut" }).click();
       await editor.getByRole("button", { name: "Simpan perubahan", exact: true }).click();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(detail.getByText("Bibit sehat siap tanam", { exact: true })).toBeVisible();
 
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Edit RPH", exact: true })
+          .click();
+      }
       await editor.getByRole("button", { name: "Tandai selesai", exact: true }).click();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(detail.getByText("Selesai", { exact: true })).toBeVisible();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Edit RPH", exact: true })
+          .click();
+      }
       await editor.getByLabel("Yang berjalan baik").fill("Anak berbagi alat dengan mandiri.");
       await editor.getByLabel("Respons anak").fill("Anak antusias mengamati bibit.");
       await editor.getByLabel("Tindak lanjut").fill("Amati pertumbuhan besok.");
       await editor.getByRole("button", { name: "Simpan refleksi" }).click();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(detail.getByText("Amati pertumbuhan besok.", { exact: true })).toBeVisible();
       await teacherPage.reload();
       await expect(detail.getByRole("heading", { name: "Rencana Pembelajaran", exact: true })).toBeVisible();
@@ -303,6 +357,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await expect(teacherPage).not.toHaveURL(detailUrl);
       await expect(teacherPage).toHaveURL(/\/rph\/(?!new$)[^/]+$/);
       await expect(teacherPage.getByRole("region", { name: "Editor RPH" })).toBeVisible();
+      if (viewport.width < 1280) {
+        await teacherPage
+          .getByRole("group", { name: "Tampilan workspace RPH mobile" })
+          .getByRole("button", { name: "Pratinjau", exact: true })
+          .click();
+      }
       await expect(teacherPage.getByRole("article").getByText("Draf", { exact: true })).toBeVisible();
     } finally {
       const plans = await db.rphPlan.findMany({ where: { schoolId: school.id, session }, select: { id: true } });

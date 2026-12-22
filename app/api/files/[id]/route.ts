@@ -91,6 +91,10 @@ export async function GET(
 
     const buffer = await readSchoolFileBuffer(file.storageKey);
     const safeName = sanitizeFileName(file.originalName);
+    const cacheControl =
+      file.scope === "SCHOOL_LOGO"
+        ? "private, max-age=3600, stale-while-revalidate=86400"
+        : "private, no-store";
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
@@ -98,6 +102,7 @@ export async function GET(
         "Content-Type": file.mimeType,
         "Content-Disposition": `inline; filename="${safeName}"`,
         "X-Content-Type-Options": "nosniff",
+        "Cache-Control": cacheControl,
       },
     });
   } catch (error) {

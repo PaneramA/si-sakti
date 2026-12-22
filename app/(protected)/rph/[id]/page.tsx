@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { SchoolPageShell } from "../../../../components/dashboard/school-page-shell";
 import type { DetailPlan } from "../../../../components/rph/rph-detail";
 import { RphPlanWorkspace } from "../../../../components/rph/rph-plan-workspace";
 import { guardPage } from "../../../../lib/core/page-guard";
@@ -46,34 +45,32 @@ export default async function RphPlanPage({
     const initialEditing = editable && (plan.status === "DRAFT" || openInEditMode);
 
     return (
-      <SchoolPageShell>
-        <div className="rph-page w-full px-4 py-5 sm:px-6 lg:px-8">
-          <div className="w-full space-y-5">
-            <nav className="flex flex-wrap items-center justify-between gap-3" data-print-hidden>
-              <Link className="text-sm font-semibold text-[#0F5C58] hover:underline" href="/rph">
-                ← Kembali ke RPH
-              </Link>
-            </nav>
+      <div className="rph-page w-full px-4 py-5 sm:px-6 lg:px-8">
+        <div className="w-full space-y-5">
+          <nav className="flex flex-wrap items-center justify-between gap-3" data-print-hidden>
+            <Link className="text-sm font-semibold text-[#0F5C58] hover:underline" href="/rph">
+              ← Kembali ke RPH
+            </Link>
+          </nav>
 
-            <RphPlanWorkspace
-              canDuplicate={Boolean(data.access?.canManagePlan)}
-              canReassignGroup={Boolean(data.access?.canManageSettings)}
-              editable={editable}
-              editorPlan={view}
-              groups={data.groups}
-              initialAttachments={initialAttachments}
-              initialEditing={initialEditing}
-              initialUsage={data.storageUsage ?? null}
-              letterhead={data.letterhead ?? null}
-              objectives={data.objectives}
-              planId={plan.id}
-              templates={data.templates}
-              today={today}
-              view={view}
-            />
-          </div>
+          <RphPlanWorkspace
+            canDuplicate={Boolean(data.access?.canManagePlan)}
+            canReassignGroup={Boolean(data.access?.canManageSettings)}
+            editable={editable}
+            editorPlan={view}
+            groups={data.groups}
+            initialAttachments={initialAttachments}
+            initialEditing={initialEditing}
+            initialUsage={data.storageUsage ?? null}
+            letterhead={data.letterhead ?? null}
+            objectives={data.objectives}
+            planId={plan.id}
+            templates={data.templates}
+            today={today}
+            view={view}
+          />
         </div>
-      </SchoolPageShell>
+      </div>
     );
 }
 

@@ -1,4 +1,3 @@
-import { SchoolPageShell } from "../../../../components/dashboard/school-page-shell";
 import {
   SchoolSettingsView,
   type SchoolSettingsTab,
@@ -31,12 +30,10 @@ export default async function SchoolSettingsPage({
   ]);
 
   return (
-    <SchoolPageShell>
-      <SchoolSettingsView
-        data={data}
-        initialTab={resolveTab(resolvedParams.tab)}
-        key={resolveTab(resolvedParams.tab)}
-      />
-    </SchoolPageShell>
+    <SchoolSettingsView
+      data={data}
+      initialTab={resolveTab(resolvedParams.tab)}
+      key={resolveTab(resolvedParams.tab)}
+    />
   );
 }

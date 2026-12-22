@@ -1,4 +1,3 @@
-import { SchoolPageShell } from "../../../../components/dashboard/school-page-shell";
 import { ClassesSettings } from "../../../../components/students/classes-settings";
 import { guardPage } from "../../../../lib/core/page-guard";
 import {
@@ -11,9 +10,5 @@ export default async function StudentsClassesPage() {
     catchErrors: [StudentsAuthorizationError],
     redirectTo: "/students",
   });
-  return (
-    <SchoolPageShell>
-      <ClassesSettings {...data} />
-    </SchoolPageShell>
-  );
+  return <ClassesSettings {...data} />;
 }

@@ -1,6 +1,5 @@
 import type { InventoryCondition } from "@prisma/client";
 
-import { SchoolPageShell } from "../../../components/dashboard/school-page-shell";
 import { InventoryView } from "../../../components/inventory/inventory-view";
 import { guardPage } from "../../../lib/core/page-guard";
 import {
@@ -43,14 +42,12 @@ export default async function InventoryPage({
   });
 
   return (
-    <SchoolPageShell>
-      <InventoryView
-        canManageInventory={data.access.canManageInventory}
-        categories={data.categories}
-        filters={filters}
-        items={data.items}
-        summary={data.summary}
-      />
-    </SchoolPageShell>
+    <InventoryView
+      canManageInventory={data.access.canManageInventory}
+      categories={data.categories}
+      filters={filters}
+      items={data.items}
+      summary={data.summary}
+    />
   );
 }

@@ -34,19 +34,14 @@ const cardClass =
 export function SchoolDashboard({
   model,
   stats,
+  withShell = true,
 }: {
   model: SchoolDashboardModel;
   stats?: SchoolDashboardStats;
+  withShell?: boolean;
 }) {
   const navigation = buildSchoolNavigation(model.allowedModules, model.role);
-
-  return (
-    <DashboardShell
-      logoFileId={model.schoolLogoFileId ?? null}
-      navigation={navigation}
-      subtitle={model.role === "PRINCIPAL" ? "Kepala Sekolah" : "Ruang Guru"}
-      title={model.schoolName}
-    >
+  const content = (
       <div className="w-full space-y-5 px-3.5 py-4 sm:px-5 lg:px-6">
         <header className="animate-enter relative overflow-hidden rounded-2xl border border-teal-900/10 bg-gradient-to-br from-[#0F5C58] via-[#136E69] to-[#19857E] p-5 text-white shadow-md shadow-teal-950/10 sm:p-6">
           <div
@@ -348,6 +343,20 @@ export function SchoolDashboard({
           </section>
         )}
       </div>
+  );
+
+  if (!withShell) {
+    return content;
+  }
+
+  return (
+    <DashboardShell
+      logoFileId={model.schoolLogoFileId ?? null}
+      navigation={navigation}
+      subtitle={model.role === "PRINCIPAL" ? "Kepala Sekolah" : "Ruang Guru"}
+      title={model.schoolName}
+    >
+      {content}
     </DashboardShell>
   );
 }

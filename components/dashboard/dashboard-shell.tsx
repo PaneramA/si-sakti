@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import type { NavIconKey, NavigationItem } from "../../lib/core/navigation";
 import { LogoutButton } from "../auth/logout-button";
@@ -50,7 +50,7 @@ function NavigationEntry({
 
     if (item.href) {
       return (
-        <Link className={mobileClass} href={item.href}>
+        <Link className={mobileClass} href={item.href} prefetch={false}>
           <NavIcon className="size-4" icon={item.icon} />
           <span className="max-w-20 truncate">{item.label}</span>
         </Link>
@@ -70,7 +70,7 @@ function NavigationEntry({
 
   if (item.href) {
     return (
-      <Link className={desktopClass} href={item.href}>
+      <Link className={desktopClass} href={item.href} prefetch={false}>
         <NavIcon className="size-[18px] shrink-0 opacity-90" icon={item.icon} />
         <span>{item.label}</span>
       </Link>
@@ -90,12 +90,14 @@ export function DashboardShell({
   logoFileId,
   subtitle,
   navigation,
+  hasSessionCache = true,
   children,
 }: {
   title: string;
   logoFileId?: string | null;
   subtitle?: string;
   navigation: NavigationItem[];
+  hasSessionCache?: boolean;
   children: ReactNode;
 }) {
   const pathname = usePathname() ?? "";
@@ -103,13 +105,43 @@ export function DashboardShell({
   const overflowMobileItems = navigation.slice(3);
   const logoSrc = logoFileId ? `/api/files/${encodeURIComponent(logoFileId)}` : null;
 
+  useEffect(() => {
+    const refreshSessionCache = () => {
+      if (document.visibilityState === "hidden") return;
+      void fetch("/api/auth/get-session", {
+        credentials: "same-origin",
+        cache: "no-store",
+      }).catch(() => undefined);
+    };
+
+    let lastHiddenAt = 0;
+    if (!hasSessionCache) {
+      refreshSessionCache();
+    }
+
+    const intervalId = window.setInterval(refreshSessionCache, 62_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        lastHiddenAt = Date.now();
+      } else if (lastHiddenAt > 0 && Date.now() - lastHiddenAt >= 60_000) {
+        lastHiddenAt = 0;
+        refreshSessionCache();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [hasSessionCache]);
+
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#FAF8F5] text-slate-900">
       <aside
         data-print-hidden
         className="fixed inset-y-0 left-0 z-30 hidden w-68 flex-col border-r border-teal-950/20 bg-gradient-to-b from-[#0F4C49] via-[#0B3937] to-[#082928] p-5 text-white md:flex"
       >
-        <Link className="flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-white/5" href="/dashboard">
+        <Link className="flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-white/5" href="/dashboard" prefetch={false}>
           {logoSrc ? (
             // Authenticated /api/files endpoint requires native <img>.
             // eslint-disable-next-line @next/next/no-img-element
@@ -159,7 +191,7 @@ export function DashboardShell({
         data-print-hidden
         className="sticky top-0 z-20 flex min-h-14 items-center justify-between gap-2 border-b border-stone-200/80 bg-[#FAF8F5]/95 px-4 backdrop-blur-md md:hidden"
       >
-        <Link className="flex min-w-0 items-center gap-2.5" href="/dashboard">
+        <Link className="flex min-w-0 items-center gap-2.5" href="/dashboard" prefetch={false}>
           {logoSrc ? (
             // Authenticated /api/files endpoint requires native <img>.
             // eslint-disable-next-line @next/next/no-img-element
@@ -219,6 +251,7 @@ export function DashboardShell({
                       }`}
                       href={item.href}
                       key={item.label}
+                      prefetch={false}
                     >
                       <NavIcon className="size-4 shrink-0 text-[#0F5C58]" icon={item.icon} />
                       <span className="truncate">{item.label}</span>

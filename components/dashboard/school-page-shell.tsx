@@ -9,7 +9,13 @@ import {
 import { LogoutButton } from "../auth/logout-button";
 import { DashboardShell } from "./dashboard-shell";
 
-export async function SchoolPageShell({ children }: { children: ReactNode }) {
+export async function SchoolPageShell({
+  children,
+  hasSessionCache = true,
+}: {
+  children: ReactNode;
+  hasSessionCache?: boolean;
+}) {
   let membership;
   let model;
   try {
@@ -41,6 +47,7 @@ export async function SchoolPageShell({ children }: { children: ReactNode }) {
   if (model.kind === "superuser") {
     return (
       <DashboardShell
+        hasSessionCache={hasSessionCache}
         navigation={[
           { label: "Dashboard", href: "/dashboard", icon: "dashboard" },
           { label: "Kelola sekolah", href: "/superuser/schools", icon: "schools" },
@@ -55,6 +62,7 @@ export async function SchoolPageShell({ children }: { children: ReactNode }) {
 
   return (
     <DashboardShell
+      hasSessionCache={hasSessionCache}
       logoFileId={model.schoolLogoFileId}
       navigation={buildSchoolNavigation(model.allowedModules, model.role)}
       subtitle={model.role === "PRINCIPAL" ? "Kepala Sekolah" : "Ruang Guru"}

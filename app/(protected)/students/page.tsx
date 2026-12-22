@@ -1,6 +1,5 @@
 import type { StudentStatus } from "@prisma/client";
 
-import { SchoolPageShell } from "../../../components/dashboard/school-page-shell";
 import { StudentsView } from "../../../components/students/students-view";
 import { guardPage } from "../../../lib/core/page-guard";
 import {
@@ -44,17 +43,15 @@ export default async function StudentsPage({
   });
 
   return (
-    <SchoolPageShell>
-      <StudentsView
-        canManageClasses={data.access.canManageClasses}
-        canManageStudents={data.access.canManageStudents}
-        classes={data.classes}
-        customColumns={data.customColumns}
-        filters={filters}
-        initialBanner={initialBanner}
-        isTeacher={data.access.membership.role === "TEACHER"}
-        students={data.students}
-      />
-    </SchoolPageShell>
+    <StudentsView
+      canManageClasses={data.access.canManageClasses}
+      canManageStudents={data.access.canManageStudents}
+      classes={data.classes}
+      customColumns={data.customColumns}
+      filters={filters}
+      initialBanner={initialBanner}
+      isTeacher={data.access.membership.role === "TEACHER"}
+      students={data.students}
+    />
   );
 }

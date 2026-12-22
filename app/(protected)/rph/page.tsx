@@ -1,4 +1,3 @@
-import { SchoolPageShell } from "../../../components/dashboard/school-page-shell";
 import { RphList, isRphHubMode, parseRphFilters } from "../../../components/rph/rph-list";
 import { guardPage } from "../../../lib/core/page-guard";
 import {
@@ -61,16 +60,14 @@ export default async function RphPage({
   );
 
   return (
-    <SchoolPageShell>
-      <RphList
-        canManagePlan={access.canManagePlan}
-        canManageSettings={access.canManageSettings}
-        currentMembershipId={access.membershipId}
-        filters={filters}
-        groupSummaries={groupSummaries}
-        groups={groups}
-        plans={plans}
-      />
-    </SchoolPageShell>
+    <RphList
+      canManagePlan={access.canManagePlan}
+      canManageSettings={access.canManageSettings}
+      currentMembershipId={access.membershipId}
+      filters={filters}
+      groupSummaries={groupSummaries}
+      groups={groups}
+      plans={plans}
+    />
   );
 }

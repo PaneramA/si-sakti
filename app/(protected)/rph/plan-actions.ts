@@ -6,6 +6,10 @@ import { z } from "zod";
 import { recordAudit } from "../../../lib/core/audit";
 import { db } from "../../../lib/core/db";
 import {
+  deleteUnreferencedStorageFiles,
+  unlinkStorageFiles,
+} from "../../../lib/core/storage";
+import {
   idSchema,
   jakartaDateOnly,
   longTextSchema,
@@ -21,15 +25,18 @@ import {
 } from "../../../lib/rph/action-shared";
 import {
   activityListSchema,
+  collectActivityImageFileIds,
   normalizeActivitySections,
   resolveActivityItems,
   withResolvedActivityItems,
   type RphActivityItem,
 } from "../../../lib/rph/activities";
 import {
-  RphPlanArchivedError,
+  requireRphContext,
+  RphAuthorizationError,
   RphPlanConflictError,
   RphPlanStatusTransitionError,
+  RphPlanTrashedError,
   RphPlanValidationError,
   RphRecordNotFoundError,
 } from "../../../lib/rph/rph";
@@ -101,7 +108,7 @@ const statusSchema = z.object({
   status: z.enum(["READY", "DONE"]),
 });
 
-const archiveSchema = z.object({ planId: idSchema });
+const planIdInputSchema = z.object({ planId: idSchema });
 
 const teacherObjectiveSchema = z.object({
   element: objectiveElementSchema,
@@ -179,10 +186,11 @@ function assertPlanStatusTransition(
 async function validatePlanReferences(
   tx: Prisma.TransactionClient,
   schoolId: string,
-  input: z.output<typeof planSchema>,
+  input: z.output<typeof planSchema> & { mainActivityItems: RphActivityItem[] },
   existingTemplateId?: string | null,
 ) {
-  const [group, template, objectives] = await Promise.all([
+  const referencedImageIds = collectActivityImageFileIds(input.mainActivityItems);
+  const [group, template, objectives, validImages] = await Promise.all([
     tx.learningGroup.findFirst({
       where: { id: input.learningGroupId, schoolId },
       select: { id: true },
@@ -201,12 +209,24 @@ async function validatePlanReferences(
       where: { id: { in: input.objectiveIds }, schoolId },
       select: { id: true, active: true },
     }),
+    referencedImageIds.length > 0
+      ? tx.fileAsset.findMany({
+          where: {
+            id: { in: referencedImageIds },
+            schoolId,
+            scope: "RPH_ATTACHMENT",
+            archivedAt: null,
+          },
+          select: { id: true },
+        })
+      : Promise.resolve([]),
   ]);
 
   if (
     !group ||
     (input.templateId && !template) ||
-    objectives.length !== input.objectiveIds.length
+    objectives.length !== input.objectiveIds.length ||
+    validImages.length !== referencedImageIds.length
   ) {
     throw new RphRecordNotFoundError();
   }
@@ -217,6 +237,65 @@ async function validatePlanReferences(
     assessmentFocus: input.assessmentFocus,
     objectives,
   });
+
+  return referencedImageIds;
+}
+
+async function reconcileInlineActivityAttachments(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  planId: string,
+  referencedImageIds: string[],
+): Promise<string[]> {
+  const existingAttachments = await tx.rphAttachment.findMany({
+    where: { schoolId, planId },
+    select: { id: true, fileId: true, inlineActivity: true },
+  });
+
+  const existingByFileId = new Map(existingAttachments.map((att) => [att.fileId, att]));
+  const referencedSet = new Set(referencedImageIds);
+
+  const staleInlineFileIds = existingAttachments
+    .filter((att) => att.inlineActivity && !referencedSet.has(att.fileId))
+    .map((att) => att.fileId);
+
+  const toPromoteIds = existingAttachments
+    .filter((att) => !att.inlineActivity && referencedSet.has(att.fileId))
+    .map((att) => att.id);
+
+  const toCreateFileIds = referencedImageIds.filter((fileId) => !existingByFileId.has(fileId));
+
+  if (toPromoteIds.length > 0) {
+    await tx.rphAttachment.updateMany({
+      where: { schoolId, id: { in: toPromoteIds } },
+      data: { inlineActivity: true },
+    });
+  }
+
+  if (toCreateFileIds.length > 0) {
+    await tx.rphAttachment.createMany({
+      data: toCreateFileIds.map((fileId) => ({
+        schoolId,
+        planId,
+        fileId,
+        inlineActivity: true,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  if (staleInlineFileIds.length === 0) return [];
+
+  await tx.rphAttachment.deleteMany({
+    where: {
+      schoolId,
+      planId,
+      inlineActivity: true,
+      fileId: { in: staleInlineFileIds },
+    },
+  });
+
+  return deleteUnreferencedStorageFiles(tx, schoolId, staleInlineFileIds);
 }
 
 async function replaceObjectives(
@@ -254,13 +333,20 @@ export async function saveRphPlan(
               schoolId,
               creatorMembershipId: actor.membershipId,
             },
-            select: { id: true, templateId: true, status: true },
+            select: { id: true, templateId: true, status: true, trashedAt: true },
           })
         : null;
       if (parsed.id && !existing) throw new RphRecordNotFoundError();
-      if (existing?.status === "ARCHIVED") throw new RphPlanArchivedError();
+      if (existing && (existing.trashedAt !== null || existing.status === "ARCHIVED")) {
+        throw new RphPlanTrashedError();
+      }
       assertPlanStatusTransition(existing?.status ?? null, parsed.status);
-      await validatePlanReferences(tx, schoolId, parsed, existing?.templateId);
+      const referencedImageIds = await validatePlanReferences(
+        tx,
+        schoolId,
+        parsed,
+        existing?.templateId,
+      );
 
       const data = {
         learningGroupId: parsed.learningGroupId,
@@ -302,6 +388,12 @@ export async function saveRphPlan(
           });
 
       await replaceObjectives(tx, schoolId, plan.id, parsed.objectiveIds);
+      const storageKeysToUnlink = await reconcileInlineActivityAttachments(
+        tx,
+        schoolId,
+        plan.id,
+        referencedImageIds,
+      );
       await recordAudit(
         {
           actorUserId: actor.membership.userId,
@@ -319,12 +411,13 @@ export async function saveRphPlan(
         tx,
       );
 
-      return { id: plan.id, status: parsed.status };
+      return { id: plan.id, status: parsed.status, storageKeysToUnlink };
     }),
   );
 
+  await unlinkStorageFiles(result.storageKeysToUnlink);
   refreshRph(result.id);
-  return result;
+  return { id: result.id, status: result.status };
 }
 
 export async function duplicateRphPlan(input: {
@@ -344,11 +437,34 @@ export async function duplicateRphPlan(input: {
           id: parsed.planId,
           schoolId,
         },
-        include: { objectives: { select: { objectiveId: true } } },
+        include: {
+          objectives: { select: { objectiveId: true } },
+          attachments: {
+            where: {
+              inlineActivity: true,
+              file: { schoolId, scope: "RPH_ATTACHMENT", archivedAt: null },
+            },
+            select: { fileId: true },
+          },
+        },
       });
       if (!source) throw new RphRecordNotFoundError();
+      if (source.trashedAt !== null || source.status === "ARCHIVED") {
+        throw new RphPlanTrashedError();
+      }
 
+      const validFileIds = new Set(source.attachments.map(({ fileId }) => fileId));
       const sourceActivities = withResolvedActivityItems(source);
+      const clonedMainItems: RphActivityItem[] = sourceActivities.mainActivityItems.map(
+        (item) => {
+          if (item.imageFileId && validFileIds.has(item.imageFileId)) {
+            return item;
+          }
+          return { time: item.time, activity: item.activity };
+        },
+      );
+      const clonedImageIds = collectActivityImageFileIds(clonedMainItems);
+
       const duplicate = await tx.rphPlan.create({
         data: {
           schoolId,
@@ -364,7 +480,7 @@ export async function duplicateRphPlan(input: {
           opening: sourceActivities.opening,
           openingItems: sourceActivities.openingItems,
           mainActivities: sourceActivities.mainActivities,
-          mainActivityItems: sourceActivities.mainActivityItems,
+          mainActivityItems: clonedMainItems,
           closing: sourceActivities.closing,
           closingItems: sourceActivities.closingItems,
           materials: source.materials,
@@ -383,6 +499,17 @@ export async function duplicateRphPlan(input: {
         duplicate.id,
         source.objectives.map(({ objectiveId }) => objectiveId),
       );
+      if (clonedImageIds.length > 0) {
+        await tx.rphAttachment.createMany({
+          data: clonedImageIds.map((fileId) => ({
+            schoolId,
+            planId: duplicate.id,
+            fileId,
+            inlineActivity: true,
+          })),
+          skipDuplicates: true,
+        });
+      }
       await recordAudit(
         {
           actorUserId: actor.membership.userId,
@@ -418,7 +545,7 @@ export async function reassignRphLearningGroup(
     const [plan, targetGroup] = await Promise.all([
       tx.rphPlan.findFirst({
         where: { id: parsed.planId, schoolId },
-        select: { id: true, learningGroupId: true },
+        select: { id: true, learningGroupId: true, status: true, trashedAt: true },
       }),
       tx.learningGroup.findFirst({
         where: { id: parsed.learningGroupId, schoolId },
@@ -428,6 +555,9 @@ export async function reassignRphLearningGroup(
 
     if (!plan || !targetGroup) {
       throw new RphRecordNotFoundError();
+    }
+    if (plan.trashedAt !== null || plan.status === "ARCHIVED") {
+      throw new RphPlanTrashedError();
     }
 
     if (plan.learningGroupId === targetGroup.id) {
@@ -483,6 +613,7 @@ export async function updateRphStatus(input: {
       select: {
         id: true,
         status: true,
+        trashedAt: true,
         mainActivities: true,
         mainActivityItems: true,
         assessmentFocus: true,
@@ -490,7 +621,9 @@ export async function updateRphStatus(input: {
       },
     });
     if (!plan) throw new RphRecordNotFoundError();
-    if (plan.status === "ARCHIVED") throw new RphPlanArchivedError();
+    if (plan.trashedAt !== null || plan.status === "ARCHIVED") {
+      throw new RphPlanTrashedError();
+    }
     assertPlanStatusTransition(plan.status, parsed.status);
 
     assertCompletePlan(parsed.status, {
@@ -522,9 +655,9 @@ export async function updateRphStatus(input: {
   refreshRph(parsed.planId);
 }
 
-export async function archiveRphPlan(input: { planId: string }): Promise<void> {
+export async function trashRphPlan(input: { planId: string }): Promise<void> {
   await requirePlanManager();
-  const parsed = archiveSchema.parse(input);
+  const parsed = planIdInputSchema.parse(input);
 
   await db.$transaction(async (tx) => {
     const actor = await requirePlanManager(tx);
@@ -535,28 +668,150 @@ export async function archiveRphPlan(input: { planId: string }): Promise<void> {
         schoolId,
         creatorMembershipId: actor.membershipId,
       },
-      select: { id: true, status: true },
+      select: { id: true, status: true, trashedAt: true },
     });
     if (!plan) throw new RphRecordNotFoundError();
-    if (plan.status === "ARCHIVED") throw new RphPlanArchivedError();
+    if (plan.trashedAt !== null || plan.status === "ARCHIVED") {
+      throw new RphPlanTrashedError();
+    }
 
     await tx.rphPlan.update({
       where: { schoolId_id: { schoolId, id: plan.id } },
-      data: { status: "ARCHIVED" },
+      data: {
+        trashedAt: new Date(),
+        previousStatus: plan.status,
+      },
     });
     await recordAudit(
       {
         actorUserId: actor.membership.userId,
         schoolId,
-        action: "RPH_PLAN_ARCHIVED",
+        action: "RPH_PLAN_TRASHED",
         entityType: "RphPlan",
         entityId: plan.id,
-        metadata: { from: plan.status },
+        metadata: { previousStatus: plan.status },
       },
       tx,
     );
   });
 
+  refreshRph(parsed.planId);
+}
+
+export async function restoreTrashedRphPlan(input: { planId: string }): Promise<void> {
+  const initialContext = await requireRphContext();
+  if (!initialContext.canManagePlan && !initialContext.canManageSettings) {
+    throw new RphAuthorizationError(
+      "RPH_MANAGE_REQUIRED",
+      "Izin kelola RPH atau Kepala Sekolah diperlukan untuk memulihkan rencana.",
+    );
+  }
+  const parsed = planIdInputSchema.parse(input);
+
+  await db.$transaction(async (tx) => {
+    const actor = await requireRphContext(tx);
+    if (!actor.canManagePlan && !actor.canManageSettings) {
+      throw new RphAuthorizationError(
+        "RPH_MANAGE_REQUIRED",
+        "Izin kelola RPH atau Kepala Sekolah diperlukan untuk memulihkan rencana.",
+      );
+    }
+    const schoolId = actor.membership.schoolId;
+    const plan = await tx.rphPlan.findFirst({
+      where: {
+        id: parsed.planId,
+        schoolId,
+        trashedAt: { not: null },
+        ...(actor.canManageSettings ? {} : { creatorMembershipId: actor.membershipId }),
+      },
+      select: { id: true, previousStatus: true },
+    });
+    if (!plan) throw new RphRecordNotFoundError();
+
+    const restoredStatus: RphPlanStatus =
+      plan.previousStatus && plan.previousStatus !== "ARCHIVED"
+        ? plan.previousStatus
+        : "DRAFT";
+
+    await tx.rphPlan.update({
+      where: { schoolId_id: { schoolId, id: plan.id } },
+      data: {
+        status: restoredStatus,
+        trashedAt: null,
+        previousStatus: null,
+      },
+    });
+    await recordAudit(
+      {
+        actorUserId: actor.membership.userId,
+        schoolId,
+        action: "RPH_PLAN_RESTORED",
+        entityType: "RphPlan",
+        entityId: plan.id,
+        metadata: { restoredStatus },
+      },
+      tx,
+    );
+  });
+
+  refreshRph(parsed.planId);
+}
+
+export async function permanentlyDeleteTrashedRphPlan(input: {
+  planId: string;
+}): Promise<void> {
+  const initialContext = await requireRphContext();
+  if (!initialContext.canManagePlan && !initialContext.canManageSettings) {
+    throw new RphAuthorizationError(
+      "RPH_MANAGE_REQUIRED",
+      "Izin kelola RPH atau Kepala Sekolah diperlukan untuk menghapus permanen RPH.",
+    );
+  }
+  const parsed = planIdInputSchema.parse(input);
+
+  const storageKeysToUnlink = await db.$transaction(async (tx) => {
+    const actor = await requireRphContext(tx);
+    if (!actor.canManagePlan && !actor.canManageSettings) {
+      throw new RphAuthorizationError(
+        "RPH_MANAGE_REQUIRED",
+        "Izin kelola RPH atau Kepala Sekolah diperlukan untuk menghapus permanen RPH.",
+      );
+    }
+    const schoolId = actor.membership.schoolId;
+    const plan = await tx.rphPlan.findFirst({
+      where: {
+        id: parsed.planId,
+        schoolId,
+        trashedAt: { not: null },
+        ...(actor.canManageSettings ? {} : { creatorMembershipId: actor.membershipId }),
+      },
+      select: {
+        id: true,
+        attachments: { select: { fileId: true } },
+      },
+    });
+    if (!plan) throw new RphRecordNotFoundError();
+
+    const candidateFileIds = plan.attachments.map(({ fileId }) => fileId);
+    await tx.rphPlan.deleteMany({ where: { schoolId, id: plan.id } });
+    const keys = await deleteUnreferencedStorageFiles(tx, schoolId, candidateFileIds);
+
+    await recordAudit(
+      {
+        actorUserId: actor.membership.userId,
+        schoolId,
+        action: "RPH_PLAN_PERMANENTLY_DELETED",
+        entityType: "RphPlan",
+        entityId: plan.id,
+        metadata: { removedAttachmentCount: String(keys.length) },
+      },
+      tx,
+    );
+
+    return keys;
+  });
+
+  await unlinkStorageFiles(storageKeysToUnlink);
   refreshRph(parsed.planId);
 }
 

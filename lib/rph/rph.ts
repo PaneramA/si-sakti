@@ -72,9 +72,6 @@ export class RphPlanTrashedError extends Error {
   }
 }
 
-/** @deprecated Replaced by RphPlanTrashedError during Task 4 rollout. */
-export const RphPlanArchivedError = RphPlanTrashedError;
-
 export class RphPlanStatusTransitionError extends Error {
   readonly code = "RPH_INVALID_STATUS_TRANSITION";
 

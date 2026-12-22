@@ -1,3 +1,6 @@
+import { access, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { requireSessionMock, revalidatePathMock } = vi.hoisted(() => ({
@@ -9,11 +12,13 @@ vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
 
 import {
-  archiveRphPlan,
   createTeacherLearningObjective,
   duplicateRphPlan,
+  permanentlyDeleteTrashedRphPlan,
   reassignRphLearningGroup,
+  restoreTrashedRphPlan,
   saveRphPlan,
+  trashRphPlan,
   updateRphStatus,
 } from "../../app/(protected)/rph/plan-actions";
 import { jakartaDateOnly } from "../../lib/rph/action-shared";
@@ -24,7 +29,8 @@ import {
   saveRphTemplate,
 } from "../../app/(protected)/rph/settings-actions";
 import { db } from "../../lib/core/db";
-import { getRphAccess, getRphEditorData, getRphSettingsData } from "../../lib/rph/rph";
+import { persistSchoolFile, resolveSafeStoragePath } from "../../lib/core/storage";
+import { getRphAccess, getRphEditorData, getRphSettingsData, listRphPlans } from "../../lib/rph/rph";
 
 describe("RPH actions", () => {
   const schoolIds: string[] = [];
@@ -422,7 +428,7 @@ describe("RPH actions", () => {
     await expect(updateRphStatus({ planId: plan.id, status: "READY" })).rejects.toMatchObject({
       name: "RphAuthorizationError",
     });
-    await expect(archiveRphPlan({ planId: plan.id })).rejects.toMatchObject({
+    await expect(trashRphPlan({ planId: plan.id })).rejects.toMatchObject({
       name: "RphAuthorizationError",
     });
     await expect(db.rphPlan.findUnique({ where: { id: plan.id } })).resolves.toMatchObject({
@@ -553,8 +559,8 @@ describe("RPH actions", () => {
       invoke: (planId: string) => updateRphStatus({ planId, status: "READY" }),
     },
     {
-      operation: "archive",
-      invoke: (planId: string) => archiveRphPlan({ planId }),
+      operation: "trash",
+      invoke: (planId: string) => trashRphPlan({ planId }),
     },
   ] as const;
 
@@ -588,56 +594,66 @@ describe("RPH actions", () => {
     },
   );
 
-  it("allows a MANAGE teacher to duplicate another teacher's DONE or ARCHIVED plan into an actor-owned DRAFT while rejecting principals", async () => {
-    for (const status of ["DONE", "ARCHIVED"] as const) {
-      const peerPlan = await createPlan(otherManager.membershipId, {
-        status,
-        session: "Siang",
-        theme: `Tema Rekan ${status}`,
-        reflectionSuccess: "Catatan refleksi rekan",
-        reflectionResponse: "Respons anak rekan",
-        reflectionFollowUp: "Tindak lanjut rekan",
-      });
-      await db.rphPlanObjective.create({
-        data: { schoolId: activeSchoolId, planId: peerPlan.id, objectiveId },
-      });
+  it("allows a MANAGE teacher to duplicate another teacher's DONE plan into an actor-owned DRAFT while rejecting trashed plans and principals", async () => {
+    const peerPlan = await createPlan(otherManager.membershipId, {
+      status: "DONE",
+      session: "Siang",
+      theme: "Tema Rekan DONE",
+      reflectionSuccess: "Catatan refleksi rekan",
+      reflectionResponse: "Respons anak rekan",
+      reflectionFollowUp: "Tindak lanjut rekan",
+    });
+    await db.rphPlanObjective.create({
+      data: { schoolId: activeSchoolId, planId: peerPlan.id, objectiveId },
+    });
 
-      const result = await duplicateRphPlan({ planId: peerPlan.id });
-      const duplicate = await db.rphPlan.findUniqueOrThrow({
-        where: { id: result.id },
-        include: { objectives: true },
-      });
+    const result = await duplicateRphPlan({ planId: peerPlan.id });
+    const duplicate = await db.rphPlan.findUniqueOrThrow({
+      where: { id: result.id },
+      include: { objectives: true },
+    });
 
-      expect(duplicate).toMatchObject({
-        schoolId: activeSchoolId,
-        creatorMembershipId: manager.membershipId,
-        learningGroupId: groupId,
-        session: "Siang",
-        theme: `Tema Rekan ${status}`,
-        status: "DRAFT",
-        reflectionSuccess: null,
-        reflectionResponse: null,
-        reflectionFollowUp: null,
-      });
-      expect(duplicate.objectives.map((o) => o.objectiveId)).toEqual([objectiveId]);
+    expect(duplicate).toMatchObject({
+      schoolId: activeSchoolId,
+      creatorMembershipId: manager.membershipId,
+      learningGroupId: groupId,
+      session: "Siang",
+      theme: "Tema Rekan DONE",
+      status: "DRAFT",
+      reflectionSuccess: null,
+      reflectionResponse: null,
+      reflectionFollowUp: null,
+    });
+    expect(duplicate.objectives.map((o) => o.objectiveId)).toEqual([objectiveId]);
 
-      const audit = await db.auditLog.findFirstOrThrow({
-        where: { entityId: duplicate.id, action: "RPH_PLAN_DUPLICATED" },
-      });
-      expect(audit.metadata).toMatchObject({
-        sourcePlanId: peerPlan.id,
-        sourceCreatorMembershipId: otherManager.membershipId,
-      });
+    const audit = await db.auditLog.findFirstOrThrow({
+      where: { entityId: duplicate.id, action: "RPH_PLAN_DUPLICATED" },
+    });
+    expect(audit.metadata).toMatchObject({
+      sourcePlanId: peerPlan.id,
+      sourceCreatorMembershipId: otherManager.membershipId,
+    });
 
-      // Original peer plan remains untouched
-      await expect(
-        db.rphPlan.findUniqueOrThrow({ where: { id: peerPlan.id } }),
-      ).resolves.toMatchObject({
-        creatorMembershipId: otherManager.membershipId,
-        status,
-        reflectionSuccess: "Catatan refleksi rekan",
-      });
-    }
+    // Original peer plan remains untouched
+    await expect(
+      db.rphPlan.findUniqueOrThrow({ where: { id: peerPlan.id } }),
+    ).resolves.toMatchObject({
+      creatorMembershipId: otherManager.membershipId,
+      status: "DONE",
+      reflectionSuccess: "Catatan refleksi rekan",
+    });
+
+    // Trashed peer plans cannot be duplicated
+    const trashedPeer = await createPlan(otherManager.membershipId, {
+      status: "READY",
+      trashedAt: new Date(),
+      previousStatus: "READY",
+      session: "Sore",
+    });
+    await expect(duplicateRphPlan({ planId: trashedPeer.id })).rejects.toMatchObject({
+      name: "RphPlanTrashedError",
+      code: "RPH_PLAN_TRASHED",
+    });
 
     // Principal cannot duplicate plans
     const anyPlan = await createPlan(otherManager.membershipId);
@@ -842,7 +858,7 @@ describe("RPH actions", () => {
     const teacherPlan = await createPlan(manager.membershipId, {
       date: new Date("2026-09-22T00:00:00.000Z"),
       session: "Pagi",
-      status: "ARCHIVED",
+      status: "DONE",
       theme: "Salah Masuk Kelompok B",
     });
 
@@ -875,8 +891,24 @@ describe("RPH actions", () => {
     expect(updated).toMatchObject({
       learningGroupId: targetGroup.id,
       creatorMembershipId: manager.membershipId,
-      status: "ARCHIVED",
+      status: "DONE",
       theme: "Salah Masuk Kelompok B",
+    });
+
+    const trashedPlan = await createPlan(manager.membershipId, {
+      status: "READY",
+      trashedAt: new Date(),
+      previousStatus: "READY",
+      session: "Sore",
+    });
+    await expect(
+      reassignRphLearningGroup({
+        planId: trashedPlan.id,
+        learningGroupId: targetGroup.id,
+      }),
+    ).rejects.toMatchObject({
+      name: "RphPlanTrashedError",
+      code: "RPH_PLAN_TRASHED",
     });
 
     const audits = await db.auditLog.findMany({
@@ -1055,59 +1087,52 @@ describe("RPH actions", () => {
     });
   });
 
-  it("archives rather than deletes an owned plan and records an audit", async () => {
-    const plan = await createPlan();
+  it("moves an owned plan to Trash immediately, restores it cleanly, and enforces role permissions for Trash operations", async () => {
+    const plan = await createPlan(manager.membershipId, { status: "READY" });
 
-    await archiveRphPlan({ planId: plan.id });
+    await trashRphPlan({ planId: plan.id });
 
     await expect(db.rphPlan.findUnique({ where: { id: plan.id } })).resolves.toMatchObject({
-      status: "ARCHIVED",
+      status: "READY",
+      previousStatus: "READY",
     });
+    expect((await db.rphPlan.findUniqueOrThrow({ where: { id: plan.id } })).trashedAt).not.toBeNull();
+    expect(await listRphPlans()).not.toContainEqual(expect.objectContaining({ id: plan.id }));
     await expect(
-      db.auditLog.findFirst({ where: { entityId: plan.id, action: "RPH_PLAN_ARCHIVED" } }),
+      db.auditLog.findFirst({ where: { entityId: plan.id, action: "RPH_PLAN_TRASHED" } }),
     ).resolves.toBeTruthy();
+    expect(revalidatePathMock).toHaveBeenCalledWith("/rph/trash");
     expect(revalidatePathMock).toHaveBeenCalledWith(`/rph/${plan.id}`);
+
+    // Peer teacher cannot restore or permanently delete another teacher's trashed plan
+    actAs(otherManager);
+    await expect(restoreTrashedRphPlan({ planId: plan.id })).rejects.toMatchObject({
+      name: "RphRecordNotFoundError",
+    });
+    await expect(permanentlyDeleteTrashedRphPlan({ planId: plan.id })).rejects.toMatchObject({
+      name: "RphRecordNotFoundError",
+    });
+
+    // Principal CAN restore any active-school trashed plan back to previousStatus
+    actAs(principal);
+    await restoreTrashedRphPlan({ planId: plan.id });
+    expect(await db.rphPlan.findUniqueOrThrow({ where: { id: plan.id } })).toMatchObject({
+      status: "READY",
+      trashedAt: null,
+      previousStatus: null,
+    });
+    expect(await listRphPlans()).toContainEqual(expect.objectContaining({ id: plan.id }));
+    await expect(
+      db.auditLog.findFirst({ where: { entityId: plan.id, action: "RPH_PLAN_RESTORED" } }),
+    ).resolves.toBeTruthy();
   });
 
-  it("rejects re-archiving without changing the plan, audit history, or revalidating", async () => {
-    const plan = await createPlan();
-    await db.rphPlanObjective.create({
-      data: { schoolId: activeSchoolId, planId: plan.id, objectiveId },
+  it("rejects re-trashing and mutations on trashed plans without changing data, objectives, or audit", async () => {
+    const plan = await createPlan(manager.membershipId, {
+      status: "READY",
+      trashedAt: new Date(),
+      previousStatus: "READY",
     });
-
-    await archiveRphPlan({ planId: plan.id });
-
-    const archived = await db.rphPlan.findUniqueOrThrow({
-      where: { id: plan.id },
-      include: { objectives: { orderBy: { objectiveId: "asc" } } },
-    });
-    const archiveAuditCount = await db.auditLog.count({
-      where: { entityId: plan.id, action: "RPH_PLAN_ARCHIVED" },
-    });
-    expect(archiveAuditCount).toBe(1);
-    revalidatePathMock.mockReset();
-
-    await expect(archiveRphPlan({ planId: plan.id })).rejects.toMatchObject({
-      name: "RphPlanArchivedError",
-      code: "RPH_PLAN_ARCHIVED",
-    });
-
-    await expect(
-      db.rphPlan.findUniqueOrThrow({
-        where: { id: plan.id },
-        include: { objectives: { orderBy: { objectiveId: "asc" } } },
-      }),
-    ).resolves.toEqual(archived);
-    await expect(
-      db.auditLog.count({
-        where: { entityId: plan.id, action: "RPH_PLAN_ARCHIVED" },
-      }),
-    ).resolves.toBe(archiveAuditCount);
-    expect(revalidatePathMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects direct saves to an archived plan without changing content, objectives, or audit", async () => {
-    const plan = await createPlan(manager.membershipId, { status: "ARCHIVED" });
     await db.rphPlanObjective.create({
       data: { schoolId: activeSchoolId, planId: plan.id, objectiveId },
     });
@@ -1116,7 +1141,12 @@ describe("RPH actions", () => {
       include: { objectives: { orderBy: { objectiveId: "asc" } } },
     });
     const auditCount = await db.auditLog.count({ where: { entityId: plan.id } });
+    revalidatePathMock.mockReset();
 
+    await expect(trashRphPlan({ planId: plan.id })).rejects.toMatchObject({
+      name: "RphPlanTrashedError",
+      code: "RPH_PLAN_TRASHED",
+    });
     await expect(
       saveRphPlan(
         planInput({
@@ -1127,36 +1157,14 @@ describe("RPH actions", () => {
         }),
       ),
     ).rejects.toMatchObject({
-      name: "RphPlanArchivedError",
-      code: "RPH_PLAN_ARCHIVED",
+      name: "RphPlanTrashedError",
+      code: "RPH_PLAN_TRASHED",
     });
-
     await expect(
-      db.rphPlan.findUniqueOrThrow({
-        where: { id: plan.id },
-        include: { objectives: { orderBy: { objectiveId: "asc" } } },
-      }),
-    ).resolves.toEqual(before);
-    await expect(db.auditLog.count({ where: { entityId: plan.id } })).resolves.toBe(auditCount);
-    expect(revalidatePathMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects direct status changes to an archived plan without changing status, objectives, or audit", async () => {
-    const plan = await createPlan(manager.membershipId, { status: "ARCHIVED" });
-    await db.rphPlanObjective.create({
-      data: { schoolId: activeSchoolId, planId: plan.id, objectiveId },
-    });
-    const before = await db.rphPlan.findUniqueOrThrow({
-      where: { id: plan.id },
-      include: { objectives: { orderBy: { objectiveId: "asc" } } },
-    });
-    const auditCount = await db.auditLog.count({ where: { entityId: plan.id } });
-
-    await expect(
-      updateRphStatus({ planId: plan.id, status: "READY" }),
+      updateRphStatus({ planId: plan.id, status: "DONE" }),
     ).rejects.toMatchObject({
-      name: "RphPlanArchivedError",
-      code: "RPH_PLAN_ARCHIVED",
+      name: "RphPlanTrashedError",
+      code: "RPH_PLAN_TRASHED",
     });
 
     await expect(
@@ -1167,15 +1175,126 @@ describe("RPH actions", () => {
     ).resolves.toEqual(before);
     await expect(db.auditLog.count({ where: { entityId: plan.id } })).resolves.toBe(auditCount);
     expect(revalidatePathMock).not.toHaveBeenCalled();
+    await expect(getRphEditorData(plan.id)).rejects.toMatchObject({
+      name: "RphRecordNotFoundError",
+    });
   });
 
-  it("marks an owned archived plan as read-only editor data", async () => {
-    const plan = await createPlan(manager.membershipId, { status: "ARCHIVED" });
+  it("validates inline image scope, reconciles inlineActivity links, copies them on duplicate, and unlinks disk bytes when permanently deleted", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-actions-images-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
 
-    await expect(getRphEditorData(plan.id)).resolves.toMatchObject({
-      plan: { id: plan.id, status: "ARCHIVED" },
-      canEditPlan: false,
-    });
+    try {
+      actAs(manager);
+      const validImage = await persistSchoolFile({
+        schoolId: activeSchoolId,
+        uploaderMembershipId: manager.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "row-foto.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 action"),
+      });
+      const wrongScopeLogo = await persistSchoolFile({
+        schoolId: activeSchoolId,
+        uploaderMembershipId: principal.membershipId,
+        scope: "SCHOOL_LOGO",
+        originalName: "logo.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 logo"),
+      });
+      const foreignImage = await persistSchoolFile({
+        schoolId: foreignSchoolId,
+        uploaderMembershipId: foreignManager.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "foreign.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 foreign"),
+      });
+
+      const validAsset = await db.fileAsset.findUniqueOrThrow({
+        where: { id: validImage.id },
+        select: { storageKey: true },
+      });
+
+      // Cross-scope & foreign file injection must be rejected
+      await expect(
+        saveRphPlan(
+          planInput({
+            status: "DRAFT",
+            mainActivityItems: [{ time: "", activity: "Foto salah", imageFileId: wrongScopeLogo.id }],
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+      await expect(
+        saveRphPlan(
+          planInput({
+            status: "DRAFT",
+            mainActivityItems: [{ time: "", activity: "Foto asing", imageFileId: foreignImage.id }],
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+
+      // Photo-only row allowed for DRAFT, but rejected for READY unless text exists
+      const draftOnlyPhoto = await saveRphPlan(
+        planInput({
+          status: "DRAFT",
+          mainActivities: "",
+          mainActivityItems: [{ time: "", activity: "", imageFileId: validImage.id }],
+        }),
+      );
+      await expect(
+        saveRphPlan(
+          planInput({
+            id: draftOnlyPhoto.id,
+            status: "READY",
+            mainActivities: "",
+            mainActivityItems: [{ time: "", activity: "", imageFileId: validImage.id }],
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "RphPlanValidationError" });
+
+      // Valid READY with text + row photo links inlineActivity=true
+      const savedReady = await saveRphPlan(
+        planInput({
+          id: draftOnlyPhoto.id,
+          status: "READY",
+          mainActivities: "",
+          mainActivityItems: [{ time: "08:00", activity: "Menanam bibit", imageFileId: validImage.id }],
+        }),
+      );
+      const inlineAtt = await db.rphAttachment.findFirstOrThrow({
+        where: { planId: savedReady.id, fileId: validImage.id },
+      });
+      expect(inlineAtt.inlineActivity).toBe(true);
+
+      // Duplicate preserves row image attachment; permanently deleting copy preserves disk file for original
+      const dup = await duplicateRphPlan({ planId: savedReady.id, date: "2026-10-12", session: "Siang" });
+      const dupAtt = await db.rphAttachment.findFirstOrThrow({
+        where: { planId: dup.id, fileId: validImage.id },
+      });
+      expect(dupAtt.inlineActivity).toBe(true);
+
+      await trashRphPlan({ planId: dup.id });
+      await permanentlyDeleteTrashedRphPlan({ planId: dup.id });
+      await expect(access(resolveSafeStoragePath(validAsset.storageKey))).resolves.toBeUndefined();
+
+      // Trash and permanently delete original -> now refcount is zero so disk file is unlinked!
+      await trashRphPlan({ planId: savedReady.id });
+      actAs(principal);
+      await permanentlyDeleteTrashedRphPlan({ planId: savedReady.id });
+      expect(await db.fileAsset.findUnique({ where: { id: validImage.id } })).toBeNull();
+      await expect(access(resolveSafeStoragePath(validAsset.storageKey))).rejects.toThrow();
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: { in: [activeSchoolId, foreignSchoolId] } } });
+      await db.fileAsset.deleteMany({ where: { schoolId: { in: [activeSchoolId, foreignSchoolId] } } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("allows MANAGE teachers to add active bank objectives, rejects duplicates and non-teacher roles", async () => {

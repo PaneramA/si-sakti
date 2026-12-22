@@ -4,7 +4,9 @@ import { z } from "zod";
 const actions = vi.hoisted(() => ({
   saveRphPlan: vi.fn(),
   duplicateRphPlan: vi.fn(),
-  archiveRphPlan: vi.fn(),
+  trashRphPlan: vi.fn(),
+  restoreTrashedRphPlan: vi.fn(),
+  permanentlyDeleteTrashedRphPlan: vi.fn(),
   createTeacherLearningObjective: vi.fn(),
   reassignRphLearningGroup: vi.fn(),
 }));
@@ -13,14 +15,16 @@ vi.mock("../../lib/core/db", () => ({ db: {} }));
 vi.mock("../../lib/core/school-context", () => ({ requireActiveMembership: vi.fn() }));
 
 import {
-  archivePlan,
   createObjective,
+  deletePlanPermanently,
   duplicatePlan,
   reassignPlanGroup,
+  restorePlan,
   savePlan,
+  trashPlan,
 } from "../../app/(protected)/rph/workflow-actions";
 import type { SaveRphPlanInput } from "../../app/(protected)/rph/plan-actions";
-import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph/rph";
+import { RphAuthorizationError, RphPlanConflictError, RphPlanStatusTransitionError, RphPlanTrashedError, RphPlanValidationError, RphRecordNotFoundError } from "../../lib/rph/rph";
 
 const input: SaveRphPlanInput = {
   learningGroupId: "group-1", date: "2026-09-16", session: "Pagi", planLabel: "RPH",
@@ -63,14 +67,23 @@ describe("RPH workflow feedback", () => {
   it.each([
     new RphAuthorizationError("RPH_MANAGE_REQUIRED", "Izin kelola RPH diperlukan."),
     new RphRecordNotFoundError(),
-  ])("returns safe domain failure from archive without reporting success: %s", async (error) => {
-    actions.archiveRphPlan.mockRejectedValue(error);
-    expect(await archivePlan({ planId: "plan-1" })).toEqual({ ok: false, message: error.message });
+    new RphPlanTrashedError(),
+  ])("returns safe domain failure from trash workflow actions without reporting success: %s", async (error) => {
+    actions.trashRphPlan.mockRejectedValue(error);
+    expect(await trashPlan({ planId: "plan-1" })).toEqual({ ok: false, message: error.message });
+    actions.restoreTrashedRphPlan.mockRejectedValue(error);
+    expect(await restorePlan({ planId: "plan-1" })).toEqual({ ok: false, message: error.message });
+    actions.permanentlyDeleteTrashedRphPlan.mockRejectedValue(error);
+    expect(await deletePlanPermanently({ planId: "plan-1" })).toEqual({ ok: false, message: error.message });
   });
 
-  it("returns JSON-safe null for successful archive", async () => {
-    actions.archiveRphPlan.mockResolvedValue(undefined);
-    expect(await archivePlan({ planId: "plan-1" })).toEqual({ ok: true, value: null });
+  it("returns JSON-safe null for successful trash, restore, and permanent delete", async () => {
+    actions.trashRphPlan.mockResolvedValue(undefined);
+    actions.restoreTrashedRphPlan.mockResolvedValue(undefined);
+    actions.permanentlyDeleteTrashedRphPlan.mockResolvedValue(undefined);
+    expect(await trashPlan({ planId: "plan-1" })).toEqual({ ok: true, value: null });
+    expect(await restorePlan({ planId: "plan-1" })).toEqual({ ok: true, value: null });
+    expect(await deletePlanPermanently({ planId: "plan-1" })).toEqual({ ok: true, value: null });
   });
 
   it("does not expose validation input or unexpected internal errors", async () => {

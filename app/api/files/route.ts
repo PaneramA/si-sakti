@@ -32,6 +32,9 @@ export async function POST(request: Request) {
     const rawScope = formData.get("scope");
     const rawFile = formData.get("file");
     const rawPlanId = formData.get("planId");
+    const rawInlineActivity = formData.get("inlineActivity");
+    const inlineActivity =
+      rawInlineActivity === "1" || rawInlineActivity === "true";
 
     const parsedScope = scopeSchema.safeParse(rawScope);
     if (!parsedScope.success || !(rawFile instanceof File)) {
@@ -67,7 +70,7 @@ export async function POST(request: Request) {
           schoolId: ctx.membership.schoolId,
           creatorMembershipId: ctx.membershipId,
         },
-        select: { id: true, status: true },
+        select: { id: true, status: true, trashedAt: true },
       });
       if (!plan) {
         return NextResponse.json(
@@ -75,9 +78,9 @@ export async function POST(request: Request) {
           { status: 404 },
         );
       }
-      if (plan.status === "ARCHIVED") {
+      if (plan.trashedAt !== null || plan.status === "ARCHIVED") {
         return NextResponse.json(
-          { error: "RPH yang diarsipkan tidak dapat ditambah lampiran." },
+          { error: "RPH yang berada di tempat sampah tidak dapat ditambah lampiran." },
           { status: 400 },
         );
       }
@@ -132,7 +135,12 @@ export async function POST(request: Request) {
 
     if (verifiedPlanId) {
       await db.rphAttachment.create({
-        data: { schoolId, planId: verifiedPlanId, fileId: file.id },
+        data: {
+          schoolId,
+          planId: verifiedPlanId,
+          fileId: file.id,
+          inlineActivity,
+        },
       });
     }
 

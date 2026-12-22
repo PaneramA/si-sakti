@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+// @vitest-environment node
+import { access, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,9 +10,10 @@ const { requireSessionMock } = vi.hoisted(() => ({
 
 vi.mock("../../lib/core/auth", () => ({ requireSession: requireSessionMock }));
 
+import { POST as uploadFileRoute } from "../../app/api/files/route";
 import { DELETE as deleteFileRoute, GET as getFileRoute } from "../../app/api/files/[id]/route";
 import { db } from "../../lib/core/db";
-import { persistSchoolFile } from "../../lib/core/storage";
+import { persistSchoolFile, resolveSafeStoragePath } from "../../lib/core/storage";
 import {
   getRphAccess,
   getRphEditorData,
@@ -332,6 +334,103 @@ describe("RPH query isolation", () => {
         { params: Promise.resolve({ id: savedFile.id }) },
       );
       expect(getByForeign.status).toBe(404);
+    } finally {
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
+      await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });
+      if (prevStorageRoot === undefined) {
+        delete process.env.FILE_STORAGE_ROOT;
+      } else {
+        process.env.FILE_STORAGE_ROOT = prevStorageRoot;
+      }
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uploads inlineActivity WebP files, isolates trashed plan attachments, and unlinks disk bytes only when all plan references are removed", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rph-refcount-files-"));
+    const prevStorageRoot = process.env.FILE_STORAGE_ROOT;
+    process.env.FILE_STORAGE_ROOT = tempDir;
+
+    try {
+      actAs(teacherA);
+      const formData = new FormData();
+      formData.set("scope", "RPH_ATTACHMENT");
+      formData.set("planId", planAId);
+      formData.set("inlineActivity", "1");
+      formData.set(
+        "file",
+        new File([Buffer.from("RIFFxxxxWEBPVP8 ")], "kegiatan-inti.webp", {
+          type: "image/webp",
+        }),
+      );
+
+      const uploadResponse = await uploadFileRoute(
+        new Request("http://localhost/api/files", { method: "POST", body: formData }),
+      );
+      expect(uploadResponse.status).toBe(201);
+      const uploadedJson = (await uploadResponse.json()) as { file: { id: string } };
+      const fileId = uploadedJson.file.id;
+
+      const attachmentRow = await db.rphAttachment.findFirstOrThrow({
+        where: { schoolId: schoolAId, planId: planAId, fileId },
+        include: { file: { select: { storageKey: true } } },
+      });
+      expect(attachmentRow.inlineActivity).toBe(true);
+      const diskPath = resolveSafeStoragePath(attachmentRow.file.storageKey);
+
+      // Simulate duplicated plan referencing the same shared FileAsset
+      const copiedPlan = await plan(
+        schoolAId,
+        groupAId,
+        teacherA.membershipId,
+        "2026-10-05",
+        "Siang",
+        "Salinan Foto",
+      );
+      await db.rphAttachment.create({
+        data: { schoolId: schoolAId, planId: copiedPlan.id, fileId, inlineActivity: true },
+      });
+
+      // Trash planA -> copiedPlan still active, so GET remains 200 and trashed-only query fails
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+      });
+      const readWhileCopyActive = await getFileRoute(
+        new Request(`http://localhost/api/files/${fileId}`),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(readWhileCopyActive.status).toBe(200);
+
+      // Deleting attachment scoped to copiedPlan removes FileAsset & unlinks disk because planA is trashed/unlinked after cleanup
+      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId, planId: planAId, fileId } });
+      const deleteFromCopy = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${fileId}?planId=${copiedPlan.id}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(deleteFromCopy.status).toBe(200);
+      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).toBeNull();
+      await expect(access(diskPath)).rejects.toThrow();
+
+      // Upload to trashed plan must be rejected cleanly
+      const trashedUploadForm = new FormData();
+      trashedUploadForm.set("scope", "RPH_ATTACHMENT");
+      trashedUploadForm.set("planId", planAId);
+      trashedUploadForm.set(
+        "file",
+        new File([Buffer.from("RIFFxxxxWEBPVP8 ")], "ditolak.webp", {
+          type: "image/webp",
+        }),
+      );
+      const trashedUploadRes = await uploadFileRoute(
+        new Request("http://localhost/api/files", {
+          method: "POST",
+          body: trashedUploadForm,
+        }),
+      );
+      expect(trashedUploadRes.status).toBe(400);
     } finally {
       await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
       await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });

@@ -51,8 +51,10 @@ vi.mock("@/lib/core/db", () => ({
 }));
 
 vi.mock("@/lib/core/storage", () => ({
+  deleteUnreferencedStorageFiles: vi.fn(),
   readSchoolFileBuffer: mocks.readSchoolFileBuffer,
   sanitizeFileName: (name: string) => name,
+  unlinkStorageFiles: vi.fn(),
 }));
 
 vi.mock("@/lib/rph/rph", () => ({

@@ -186,7 +186,9 @@ function assertPlanStatusTransition(
 async function validatePlanReferences(
   tx: Prisma.TransactionClient,
   schoolId: string,
+  actorMembershipId: string,
   input: z.output<typeof planSchema> & { mainActivityItems: RphActivityItem[] },
+  existingPlanId?: string,
   existingTemplateId?: string | null,
 ) {
   const referencedImageIds = collectActivityImageFileIds(input.mainActivityItems);
@@ -216,6 +218,23 @@ async function validatePlanReferences(
             schoolId,
             scope: "RPH_ATTACHMENT",
             archivedAt: null,
+            OR: [
+              { uploaderMembershipId: actorMembershipId },
+              ...(existingPlanId
+                ? [{ rphAttachments: { some: { planId: existingPlanId } } }]
+                : []),
+              {
+                rphAttachments: {
+                  some: {
+                    plan: {
+                      schoolId,
+                      trashedAt: null,
+                      status: { not: "ARCHIVED" },
+                    },
+                  },
+                },
+              },
+            ],
           },
           select: { id: true },
         })
@@ -345,7 +364,9 @@ export async function saveRphPlan(
       const referencedImageIds = await validatePlanReferences(
         tx,
         schoolId,
+        actor.membershipId,
         parsed,
+        existing?.id,
         existing?.templateId,
       );
 
@@ -458,14 +479,19 @@ export async function duplicateRphPlan(input: {
 
       const validFileIds = new Set(source.attachments.map(({ fileId }) => fileId));
       const sourceActivities = withResolvedActivityItems(source);
-      const clonedMainItems: RphActivityItem[] = sourceActivities.mainActivityItems.map(
-        (item) => {
+      const clonedMainItems: RphActivityItem[] = sourceActivities.mainActivityItems
+        .map((item) => {
           if (item.imageFileId && validFileIds.has(item.imageFileId)) {
             return item;
           }
           return { time: item.time, activity: item.activity };
-        },
-      );
+        })
+        .filter(
+          (item) =>
+            item.time !== "" ||
+            item.activity !== "" ||
+            Boolean(item.imageFileId),
+        );
       const clonedImageIds = collectActivityImageFileIds(clonedMainItems);
 
       const duplicate = await tx.rphPlan.create({
@@ -806,7 +832,10 @@ export async function permanentlyDeleteTrashedRphPlan(input: {
         action: "RPH_PLAN_PERMANENTLY_DELETED",
         entityType: "RphPlan",
         entityId: plan.id,
-        metadata: { removedAttachmentCount: String(keys.length) },
+        metadata: {
+          removedAttachmentCount: String(candidateFileIds.length),
+          unlinkedFileCount: String(keys.length),
+        },
       },
       tx,
     );

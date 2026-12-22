@@ -423,7 +423,8 @@ describe("RPH editor", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await act(async () => root.render(<RphEditor {...props} />));
+    vi.useFakeTimers();
+    await act(async () => root.render(<RphEditor {...props} actorMembershipId="mem-upload" schoolId="school-1" />));
     await goToStage(3);
 
     const fileInput = container.querySelector<HTMLInputElement>(
@@ -439,9 +440,12 @@ describe("RPH editor", () => {
       Object.defineProperty(fileInput!, "files", { value: [rawFile], configurable: true });
       fileInput!.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
 
     expect(actions.optimizeImage).toHaveBeenCalledWith(rawFile);
-    expect(actions.savePlan).toHaveBeenCalledTimes(2); // 1 ensureSavedDraftId + 1 sync row image on DRAFT
+    expect(actions.savePlan).toHaveBeenCalledTimes(2); // Exact: 1 ensureSavedDraftId + 1 immediate sync, no 3rd trailing timer save
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/files",
       expect.objectContaining({ method: "POST" }),
@@ -451,6 +455,8 @@ describe("RPH editor", () => {
     expect(sentForm.get("planId")).toBe("draft-auto-1");
     expect(sentForm.get("inlineActivity")).toBe("1");
     expect(container.querySelector('img[src="/api/files/file-webp-1"]')).not.toBeNull();
+    expect(container.textContent).toContain("Tersimpan otomatis");
+    vi.useRealTimers();
 
     // On READY plans, removing persisted row photo must NOT call DELETE /api/files/... before Save
     fetchMock.mockClear();
@@ -653,5 +659,242 @@ describe("RPH editor", () => {
       (call) => !call[0]?.id,
     );
     expect(createCallsWithoutId).toHaveLength(1);
+  });
+
+  it("removes a photo row via single-owner callback on DRAFT and READY plans without leaving stale rows", async () => {
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-draft-rm", status: "DRAFT" } });
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          plan={{
+            ...plan,
+            id: "plan-draft-rm",
+            status: "DRAFT",
+            mainActivityItems: [
+              { time: "08:00", activity: "Baris Foto", imageFileId: "file-row-1" },
+              { time: "08:30", activity: "Baris Kedua" },
+            ],
+          }}
+        />,
+      ),
+    );
+    await goToStage(3);
+    expect(container.querySelector('img[src="/api/files/file-row-1"]')).not.toBeNull();
+
+    const removeRowBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Hapus Kegiatan inti 1"]',
+    )!;
+    await act(async () => removeRowBtn.click());
+    expect(container.querySelector('img[src="/api/files/file-row-1"]')).toBeNull();
+    expect(container.querySelectorAll('input[aria-label^="Uraian Kegiatan inti "]')).toHaveLength(1);
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Uraian Kegiatan inti 1"]')?.value).toBe("Baris Kedua");
+    expect(actions.savePlan).toHaveBeenCalledTimes(1);
+    expect(actions.savePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "plan-draft-rm",
+        status: "DRAFT",
+        mainActivityItems: [{ time: "08:30", activity: "Baris Kedua" }],
+      }),
+    );
+
+    actions.savePlan.mockClear();
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "plan-ready-rm", status: "READY" } });
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          key="ready-remove-row"
+          plan={{
+            ...plan,
+            id: "plan-ready-rm",
+            status: "READY",
+            mainActivityItems: [
+              { time: "08:00", activity: "Baris Foto", imageFileId: "file-row-ready" },
+              { time: "08:30", activity: "Baris Tetap" },
+            ],
+          }}
+        />,
+      ),
+    );
+    await goToStage(3);
+    const removeReadyRowBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Hapus Kegiatan inti 1"]',
+    )!;
+    await act(async () => removeReadyRowBtn.click());
+    expect(actions.savePlan).not.toHaveBeenCalled();
+    expect(container.querySelector('img[src="/api/files/file-row-ready"]')).toBeNull();
+
+    await clickFormButton("Lanjut");
+    await clickFormButton("Lanjut");
+    await submit("READY");
+    expect(actions.savePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "plan-ready-rm",
+        status: "READY",
+        mainActivityItems: [{ time: "08:30", activity: "Baris Tetap" }],
+      }),
+    );
+  });
+
+  it("flushes recovered offline draft on online event, shows error badge on rejected auto-save, and flushes local edits on immediate unmount", async () => {
+    vi.useFakeTimers();
+    const key = "rph:draft:v1:school-1:mem-net:new";
+    Object.defineProperty(window.navigator, "onLine", { value: false, configurable: true });
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        values: {
+          ...props,
+          learningGroupId: "group-1",
+          templateId: null,
+          date: "2026-09-16",
+          session: "Pagi",
+          planLabel: "RPH",
+          theme: "Pulih Saat Online",
+          subtheme: "",
+          durationMinutes: 90,
+          opening: "",
+          openingItems: [],
+          mainActivities: "",
+          mainActivityItems: [],
+          closing: "",
+          closingItems: [],
+          materials: "",
+          assessmentFocus: "",
+          assessmentTechniques: "",
+          objectiveIds: [],
+          status: "DRAFT",
+          reflectionSuccess: null,
+          reflectionResponse: null,
+          reflectionFollowUp: null,
+        },
+        currentStage: 0,
+        updatedAtMs: Date.now(),
+        dirty: true,
+      }),
+    );
+
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "draft-online-1", status: "DRAFT" } });
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-net"
+          schoolId="school-1"
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Offline — tersimpan di perangkat");
+
+    Object.defineProperty(window.navigator, "onLine", { value: true, configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.savePlan).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Tersimpan otomatis");
+    expect(container.textContent).not.toContain("Draf lokal dipulihkan");
+    expect(window.localStorage.getItem(key)).toBeNull();
+
+    // Auto-save error renders visible rose error pill and preserves local snapshot
+    actions.savePlan.mockClear();
+    actions.savePlan.mockResolvedValue({ ok: false, message: "Server sementara penuh" });
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('input[name="theme"]')!;
+      setter.call(input, "Edit Gagal Sync");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1900);
+    });
+    expect(container.textContent).toContain("Gagal sinkronisasi draf — tersimpan lokal");
+
+    // Unmounting < 250ms after editing flushes dirty snapshot synchronously before timer expires
+    actions.savePlan.mockClear();
+    const unmountKey = "rph:draft:v1:school-1:mem-unmount:new";
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-unmount"
+          key="fast-unmount"
+          schoolId="school-1"
+        />,
+      ),
+    );
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('input[name="theme"]')!;
+      setter.call(input, "Ketik Cepat Sebelum Back");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    expect(window.localStorage.getItem(unmountKey)).toContain("Ketik Cepat Sebelum Back");
+    expect(actions.savePlan).not.toHaveBeenCalled();
+    root = createRoot(container);
+  });
+
+  it("waits for in-flight ensureSavedDraftId creation before manual submit sends READY savePlan", async () => {
+    let resolveCreate!: (val: { ok: true; value: { id: string; status: "DRAFT" } }) => void;
+    let callCount = 0;
+    actions.savePlan.mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, value: { id: "draft-locked-submit", status: "READY" } });
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ file: { id: "file-wait" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-submit-lock"
+          schoolId="school-1"
+        />,
+      ),
+    );
+
+    // Stage 3 photo upload triggers ensureSavedDraftId (callCount === 1, still pending)
+    await goToStage(3);
+    const fileInput = container.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Unggah foto Kegiatan inti 1"]',
+    )!;
+    const rawFile = new File(["raw"], "foto.webp", { type: "image/webp" });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { value: [rawFile], configurable: true });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(callCount).toBe(1);
+
+    // User jumps to Stage 5 and submits READY while ensureSavedDraftId is still pending
+    await clickFormButton("Lanjut");
+    await clickFormButton("Lanjut");
+    await submit("READY");
+    expect(callCount).toBe(1);
+
+    await act(async () => {
+      resolveCreate({ ok: true, value: { id: "draft-locked-submit", status: "DRAFT" } });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const readyCall = actions.savePlan.mock.calls.find((c) => c[0]?.status === "READY");
+    expect(readyCall?.[0]?.id).toBe("draft-locked-submit");
   });
 });

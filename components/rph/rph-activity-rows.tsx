@@ -49,7 +49,11 @@ export function RphActivityRows({
   maxItems?: number;
   allowRowImages?: boolean;
   onUploadRowImage?: (rowIndex: number, file: File) => Promise<{ fileId: string }>;
-  onRemoveRowImage?: (rowIndex: number, fileId: string) => void | Promise<void>;
+  onRemoveRowImage?: (
+    rowIndex: number,
+    fileId: string,
+    mode?: "photo-only" | "delete-row",
+  ) => void | Promise<void>;
   onChange: (items: RphActivityItem[]) => void;
 }) {
   const displayRows = useMemo<RphActivityItem[]>(
@@ -62,8 +66,8 @@ export function RphActivityRows({
   }, [displayRows]);
 
   const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
-  const [uploadingRow, setUploadingRow] = useState<number | null>(null);
-  const [rowError, setRowError] = useState<{ index: number; message: string } | null>(null);
+  const [uploadingRows, setUploadingRows] = useState<Set<number>>(() => new Set());
+  const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
 
   const filledCount = displayRows.filter(
     (row) => row.activity.trim() !== "" || Boolean(row.imageFileId),
@@ -80,8 +84,18 @@ export function RphActivityRows({
 
   function removeRow(index: number) {
     const target = latestRowsRef.current[index];
-    if (target?.imageFileId) {
-      void onRemoveRowImage?.(index, target.imageFileId);
+    setRowErrors((prev) => {
+      const next: Record<number, string> = {};
+      for (const [key, message] of Object.entries(prev)) {
+        const numericKey = Number(key);
+        if (numericKey < index) next[numericKey] = message;
+        else if (numericKey > index) next[numericKey - 1] = message;
+      }
+      return next;
+    });
+    if (target?.imageFileId && onRemoveRowImage) {
+      void onRemoveRowImage(index, target.imageFileId, "delete-row");
+      return;
     }
     if (latestRowsRef.current.length <= 1) {
       onChange([]);
@@ -92,25 +106,34 @@ export function RphActivityRows({
 
   async function handleFileSelect(index: number, file: File | undefined) {
     if (!file || !onUploadRowImage) return;
-    setUploadingRow(index);
-    setRowError(null);
+    setUploadingRows((prev) => {
+      const next = new Set(prev);
+      next.add(index);
+      return next;
+    });
+    setRowErrors((prev) => {
+      if (!(index in prev)) return prev;
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
     try {
-      const uploaded = await onUploadRowImage(index, file);
-      onChange(
-        latestRowsRef.current.map((row, rowIndex) =>
-          rowIndex === index ? { ...row, imageFileId: uploaded.fileId } : row,
-        ),
-      );
+      await onUploadRowImage(index, file);
     } catch (error) {
-      setRowError({
-        index,
-        message:
+      setRowErrors((prev) => ({
+        ...prev,
+        [index]:
           error instanceof Error
             ? error.message
             : "Foto gagal diunggah. Coba pilih gambar lain.",
-      });
+      }));
     } finally {
-      setUploadingRow(null);
+      setUploadingRows((prev) => {
+        if (!prev.has(index)) return prev;
+        const next = new Set(prev);
+        next.delete(index);
+        return next;
+      });
     }
   }
 
@@ -141,7 +164,8 @@ export function RphActivityRows({
             !row.time &&
             !row.activity &&
             !row.imageFileId;
-          const isRowUploading = uploadingRow === index;
+          const isRowUploading = uploadingRows.has(index);
+          const rowError = rowErrors[index];
 
           return (
             <div
@@ -213,7 +237,7 @@ export function RphActivityRows({
                   <button
                     aria-label={`Hapus ${label} ${index + 1}`}
                     className="min-h-10 cursor-pointer rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    disabled={disabled || isSingleBlankRow || isRowUploading}
+                    disabled={disabled || isSingleBlankRow || uploadingRows.size > 0}
                     onClick={() => removeRow(index)}
                     type="button"
                   >
@@ -251,10 +275,11 @@ export function RphActivityRows({
                       disabled={disabled || isRowUploading}
                       onClick={() => {
                         const oldFileId = row.imageFileId;
-                        updateRow(index, { imageFileId: undefined });
-                        if (oldFileId) {
-                          void onRemoveRowImage?.(index, oldFileId);
+                        if (oldFileId && onRemoveRowImage) {
+                          void onRemoveRowImage(index, oldFileId, "photo-only");
+                          return;
                         }
+                        updateRow(index, { imageFileId: undefined });
                       }}
                       type="button"
                     >
@@ -264,9 +289,9 @@ export function RphActivityRows({
                 </div>
               )}
 
-              {rowError && rowError.index === index && (
+              {rowError && (
                 <p className="text-xs font-medium text-rose-700" role="alert">
-                  {rowError.message}
+                  {rowError}
                 </p>
               )}
             </div>

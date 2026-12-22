@@ -18,11 +18,11 @@ export default async function RphPage({
     async () => {
       const filters = parseRphFilters(await searchParams);
       if (isRphHubMode(filters)) {
-        const [access, groupSummaries, trashedCount] = await Promise.all([
+        const [access, groupSummaries] = await Promise.all([
           getRphAccess(),
           listRphGroupsWithStats(),
-          countTrashedRphPlans(),
         ]);
+        const trashedCount = await countTrashedRphPlans({ skipPurge: true });
         return {
           access,
           filters,
@@ -33,12 +33,12 @@ export default async function RphPage({
         };
       }
 
-      const [access, rawPlans, groups, trashedCount] = await Promise.all([
+      const [access, rawPlans, groups] = await Promise.all([
         getRphAccess(),
         listRphPlans(filters),
         listRphGroups(),
-        countTrashedRphPlans(),
       ]);
+      const trashedCount = await countTrashedRphPlans({ skipPurge: true });
       return {
         access,
         filters,

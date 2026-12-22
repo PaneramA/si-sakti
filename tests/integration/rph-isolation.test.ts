@@ -380,6 +380,14 @@ describe("RPH query isolation", () => {
       expect(attachmentRow.inlineActivity).toBe(true);
       const diskPath = resolveSafeStoragePath(attachmentRow.file.storageKey);
 
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
+        data: {
+          mainActivityItems: [{ time: "08:00", activity: "Eksperimen", imageFileId: fileId }],
+          mainActivities: "08:00 — Eksperimen",
+        },
+      });
+
       // Simulate duplicated plan referencing the same shared FileAsset
       const copiedPlan = await plan(
         schoolAId,
@@ -393,33 +401,43 @@ describe("RPH query isolation", () => {
         data: { schoolId: schoolAId, planId: copiedPlan.id, fileId, inlineActivity: true },
       });
 
-      // Trash planA -> copiedPlan still active, so GET remains 200 and trashed-only query fails
-      await db.rphPlan.update({
+      // Deleting from active planAId scrubs imageFileId from planAId while keeping copiedPlan + FileAsset + disk file intact
+      const deleteFromPlanA = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${fileId}?planId=${planAId}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(deleteFromPlanA.status).toBe(200);
+      const scrubbedPlanA = await db.rphPlan.findUniqueOrThrow({
         where: { schoolId_id: { schoolId: schoolAId, id: planAId } },
-        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+        select: { mainActivityItems: true },
       });
+      expect(scrubbedPlanA.mainActivityItems).toEqual([{ time: "08:00", activity: "Eksperimen" }]);
+      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).not.toBeNull();
+      await expect(access(diskPath)).resolves.toBeUndefined();
+
+      // Reading while copiedPlan is active remains 200; trashing copiedPlan makes trashed-only GET 404
       const readWhileCopyActive = await getFileRoute(
         new Request(`http://localhost/api/files/${fileId}`),
         { params: Promise.resolve({ id: fileId }) },
       );
       expect(readWhileCopyActive.status).toBe(200);
 
-      // Deleting attachment scoped to copiedPlan removes FileAsset & unlinks disk because planA is trashed/unlinked after cleanup
-      await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId, planId: planAId, fileId } });
-      const deleteFromCopy = await deleteFileRoute(
-        new Request(`http://localhost/api/files/${fileId}?planId=${copiedPlan.id}`, {
-          method: "DELETE",
-        }),
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: copiedPlan.id } },
+        data: { trashedAt: new Date(), previousStatus: "DRAFT" },
+      });
+      const readWhenOnlyTrashed = await getFileRoute(
+        new Request(`http://localhost/api/files/${fileId}`),
         { params: Promise.resolve({ id: fileId }) },
       );
-      expect(deleteFromCopy.status).toBe(200);
-      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).toBeNull();
-      await expect(access(diskPath)).rejects.toThrow();
+      expect(readWhenOnlyTrashed.status).toBe(404);
 
       // Upload to trashed plan must be rejected cleanly
       const trashedUploadForm = new FormData();
       trashedUploadForm.set("scope", "RPH_ATTACHMENT");
-      trashedUploadForm.set("planId", planAId);
+      trashedUploadForm.set("planId", copiedPlan.id);
       trashedUploadForm.set(
         "file",
         new File([Buffer.from("RIFFxxxxWEBPVP8 ")], "ditolak.webp", {
@@ -433,6 +451,21 @@ describe("RPH query isolation", () => {
         }),
       );
       expect(trashedUploadRes.status).toBe(400);
+
+      // Restore copiedPlan and delete its attachment -> now refcount is zero, removing FileAsset and disk bytes
+      await db.rphPlan.update({
+        where: { schoolId_id: { schoolId: schoolAId, id: copiedPlan.id } },
+        data: { trashedAt: null, previousStatus: null },
+      });
+      const deleteFromCopy = await deleteFileRoute(
+        new Request(`http://localhost/api/files/${fileId}?planId=${copiedPlan.id}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: fileId }) },
+      );
+      expect(deleteFromCopy.status).toBe(200);
+      expect(await db.fileAsset.findUnique({ where: { id: fileId } })).toBeNull();
+      await expect(access(diskPath)).rejects.toThrow();
     } finally {
       await db.rphAttachment.deleteMany({ where: { schoolId: schoolAId } });
       await db.fileAsset.deleteMany({ where: { schoolId: schoolAId } });

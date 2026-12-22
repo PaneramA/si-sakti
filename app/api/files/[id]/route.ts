@@ -12,6 +12,10 @@ import {
   requireInventoryContext,
 } from "@/lib/inventory/inventory";
 import { RphAuthorizationError, requireRphContext } from "@/lib/rph/rph";
+import {
+  formatActivityItemsToText,
+  resolveActivityItems,
+} from "@/lib/rph/activities";
 import { requireActiveMembership } from "@/lib/core/school-context";
 import {
   deleteUnreferencedStorageFiles,
@@ -228,18 +232,67 @@ export async function DELETE(
 
     const storageKeysToUnlink = await db.$transaction(async (tx) => {
       if (file.scope === "RPH_ATTACHMENT" && access.rphMembershipId) {
-        await tx.rphAttachment.deleteMany({
-          where: {
-            schoolId: membership.schoolId,
-            fileId: file.id,
-            ...(requestedPlanId ? { planId: requestedPlanId } : {}),
-            plan: {
-              creatorMembershipId: access.rphMembershipId,
-              trashedAt: null,
-              status: { not: "ARCHIVED" },
-            },
+        const attachmentWhere = {
+          schoolId: membership.schoolId,
+          fileId: file.id,
+          ...(requestedPlanId ? { planId: requestedPlanId } : {}),
+          plan: {
+            creatorMembershipId: access.rphMembershipId,
+            trashedAt: null,
+            status: { not: "ARCHIVED" as const },
           },
+        };
+        const targetLinks = await tx.rphAttachment.findMany({
+          where: attachmentWhere,
+          select: { planId: true, inlineActivity: true },
         });
+
+        await tx.rphAttachment.deleteMany({
+          where: attachmentWhere,
+        });
+
+        const affectedPlanIds = Array.from(
+          new Set(
+            targetLinks
+              .filter((link) => link.inlineActivity)
+              .map((link) => link.planId),
+          ),
+        );
+        if (affectedPlanIds.length > 0) {
+          const affectedPlans = await tx.rphPlan.findMany({
+            where: { schoolId: membership.schoolId, id: { in: affectedPlanIds } },
+            select: { id: true, mainActivities: true, mainActivityItems: true },
+          });
+          for (const affectedPlan of affectedPlans) {
+            const currentItems = resolveActivityItems(
+              affectedPlan.mainActivityItems,
+              affectedPlan.mainActivities,
+            );
+            const cleanedItems = currentItems
+              .map((item) => {
+                if (item.imageFileId !== file.id) return item;
+                return { time: item.time, activity: item.activity };
+              })
+              .filter(
+                (item) =>
+                  item.time !== "" ||
+                  item.activity !== "" ||
+                  Boolean(item.imageFileId),
+              );
+            await tx.rphPlan.update({
+              where: {
+                schoolId_id: {
+                  schoolId: membership.schoolId,
+                  id: affectedPlan.id,
+                },
+              },
+              data: {
+                mainActivityItems: cleanedItems,
+                mainActivities: formatActivityItemsToText(cleanedItems),
+              },
+            });
+          }
+        }
 
         const deletedKeys = await deleteUnreferencedStorageFiles(
           tx,

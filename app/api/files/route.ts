@@ -17,6 +17,7 @@ import {
   StoragePolicyError,
   getSchoolStorageUsage,
   persistSchoolFile,
+  unlinkStorageFiles,
 } from "@/lib/core/storage";
 
 const scopeSchema = z.enum([
@@ -133,28 +134,61 @@ export async function POST(request: Request) {
       buffer,
     });
 
-    if (verifiedPlanId) {
-      await db.rphAttachment.create({
-        data: {
-          schoolId,
-          planId: verifiedPlanId,
-          fileId: file.id,
-          inlineActivity,
-        },
-      });
-    }
+    try {
+      await db.$transaction(async (tx) => {
+        if (verifiedPlanId) {
+          const activePlan = await tx.rphPlan.findFirst({
+            where: {
+              id: verifiedPlanId,
+              schoolId,
+              creatorMembershipId: membershipId,
+              trashedAt: null,
+              status: { not: "ARCHIVED" },
+            },
+            select: { id: true },
+          });
+          if (!activePlan) {
+            throw new StoragePolicyError(
+              "FILE_NOT_FOUND",
+              "RPH tidak ditemukan atau sudah dipindahkan ke tempat sampah.",
+            );
+          }
+          await tx.rphAttachment.create({
+            data: {
+              schoolId,
+              planId: verifiedPlanId,
+              fileId: file.id,
+              inlineActivity,
+            },
+          });
+        }
 
-    await recordAudit({
-      actorUserId: userId,
-      schoolId,
-      action: verifiedPlanId ? "RPH_ATTACHMENT_ADDED" : "FILE_UPLOADED",
-      entityType: "FileAsset",
-      entityId: file.id,
-      metadata: {
-        scope,
-        sizeBytes: String(file.sizeBytes),
-      },
-    });
+        await recordAudit(
+          {
+            actorUserId: userId,
+            schoolId,
+            action: verifiedPlanId ? "RPH_ATTACHMENT_ADDED" : "FILE_UPLOADED",
+            entityType: "FileAsset",
+            entityId: file.id,
+            metadata: {
+              scope,
+              sizeBytes: String(file.sizeBytes),
+            },
+          },
+          tx,
+        );
+      });
+    } catch (linkError) {
+      const orphan = await db.fileAsset.findFirst({
+        where: { schoolId, id: file.id },
+        select: { storageKey: true },
+      });
+      await db.fileAsset.deleteMany({ where: { schoolId, id: file.id } });
+      if (orphan?.storageKey) {
+        await unlinkStorageFiles([orphan.storageKey]);
+      }
+      throw linkError;
+    }
 
     const storageUsage = await getSchoolStorageUsage(schoolId);
     return NextResponse.json({ file, storageUsage }, { status: 201 });

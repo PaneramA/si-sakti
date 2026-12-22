@@ -1203,6 +1203,53 @@ describe("RPH actions", () => {
         mimeType: "image/webp",
         buffer: Buffer.from("RIFFxxxxWEBPVP8 logo"),
       });
+      const wrongScopeReceipt = await persistSchoolFile({
+        schoolId: activeSchoolId,
+        uploaderMembershipId: principal.membershipId,
+        scope: "FINANCE_RECEIPT_PROOF",
+        originalName: "nota.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 nota"),
+      });
+      const trashedPeerImage = await persistSchoolFile({
+        schoolId: activeSchoolId,
+        uploaderMembershipId: otherManager.membershipId,
+        scope: "RPH_ATTACHMENT",
+        originalName: "trashed-peer.webp",
+        mimeType: "image/webp",
+        buffer: Buffer.from("RIFFxxxxWEBPVP8 trashed-peer"),
+      });
+      const trashedPeerPlan = await db.rphPlan.create({
+        data: {
+          schoolId: activeSchoolId,
+          learningGroupId: groupId,
+          creatorMembershipId: otherManager.membershipId,
+          date: new Date("2026-10-14T00:00:00.000Z"),
+          session: "Sore",
+          planLabel: "RPH",
+          theme: "Arsip Sampah",
+          subtheme: "",
+          durationMinutes: 90,
+          opening: "",
+          mainActivities: "Foto sampah",
+          mainActivityItems: [{ time: "", activity: "Foto sampah", imageFileId: trashedPeerImage.id }],
+          closing: "",
+          materials: "",
+          assessmentFocus: "",
+          assessmentTechniques: "",
+          status: "DRAFT",
+          previousStatus: "DRAFT",
+          trashedAt: new Date("2026-10-15T00:00:00.000Z"),
+        },
+      });
+      await db.rphAttachment.create({
+        data: {
+          schoolId: activeSchoolId,
+          planId: trashedPeerPlan.id,
+          fileId: trashedPeerImage.id,
+          inlineActivity: true,
+        },
+      });
       const foreignImage = await persistSchoolFile({
         schoolId: foreignSchoolId,
         uploaderMembershipId: foreignManager.membershipId,
@@ -1217,12 +1264,28 @@ describe("RPH actions", () => {
         select: { storageKey: true },
       });
 
-      // Cross-scope & foreign file injection must be rejected
+      // Cross-scope, trashed-only peer, & foreign file injection must be rejected
       await expect(
         saveRphPlan(
           planInput({
             status: "DRAFT",
             mainActivityItems: [{ time: "", activity: "Foto salah", imageFileId: wrongScopeLogo.id }],
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+      await expect(
+        saveRphPlan(
+          planInput({
+            status: "DRAFT",
+            mainActivityItems: [{ time: "", activity: "Foto kwitansi", imageFileId: wrongScopeReceipt.id }],
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });
+      await expect(
+        saveRphPlan(
+          planInput({
+            status: "DRAFT",
+            mainActivityItems: [{ time: "", activity: "Foto sampah", imageFileId: trashedPeerImage.id }],
           }),
         ),
       ).rejects.toMatchObject({ name: "RphRecordNotFoundError" });

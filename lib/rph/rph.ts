@@ -188,8 +188,8 @@ export async function purgeExpiredTrashedRphPlans(
       attachments.map(({ fileId }) => fileId),
     );
 
-    await tx.rphPlan.deleteMany({
-      where: { schoolId, id: { in: planIds } },
+    const deleted = await tx.rphPlan.deleteMany({
+      where: { schoolId, id: { in: planIds }, trashedAt: { lte: cutoff } },
     });
 
     const keys = await deleteUnreferencedStorageFiles(
@@ -198,7 +198,7 @@ export async function purgeExpiredTrashedRphPlans(
       candidateFileIds,
     );
 
-    return { purgedCount: planIds.length, storageKeysToUnlink: keys };
+    return { purgedCount: deleted.count, storageKeysToUnlink: keys };
   });
 
   await unlinkStorageFiles(storageKeysToUnlink);
@@ -344,13 +344,17 @@ export type TrashedRphPlanSummary = {
   daysRemaining: number;
 };
 
-export async function countTrashedRphPlans(): Promise<number> {
+export async function countTrashedRphPlans(options?: {
+  skipPurge?: boolean;
+}): Promise<number> {
   const context = await requireRphContext();
   if (!context.canManagePlan && !context.canManageSettings) {
     return 0;
   }
   const schoolId = context.membership.schoolId;
-  await purgeExpiredTrashedRphPlans(schoolId);
+  if (!options?.skipPurge) {
+    await purgeExpiredTrashedRphPlans(schoolId);
+  }
   return db.rphPlan.count({
     where: {
       schoolId,

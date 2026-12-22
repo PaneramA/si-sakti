@@ -25,6 +25,7 @@ export type LocalRphDraftSnapshot = {
   currentStage: number;
   savedId?: string;
   baseServerUpdatedAt?: string;
+  stagedUploadFileIds?: string[];
   updatedAtMs: number;
   dirty: boolean;
 };
@@ -64,6 +65,16 @@ export function readLocalRphDraft(
       window.localStorage.removeItem(key);
       return null;
     }
+    const stagedUploadFileIds = Array.isArray(parsed.stagedUploadFileIds)
+      ? Array.from(
+          new Set(
+            parsed.stagedUploadFileIds
+              .filter((id): id is string => typeof id === "string")
+              .map((id) => id.trim())
+              .filter(Boolean),
+          ),
+        )
+      : undefined;
     return {
       values: parsed.values,
       currentStage:
@@ -75,6 +86,9 @@ export function readLocalRphDraft(
         typeof parsed.baseServerUpdatedAt === "string"
           ? parsed.baseServerUpdatedAt
           : undefined,
+      ...(stagedUploadFileIds && stagedUploadFileIds.length > 0
+        ? { stagedUploadFileIds }
+        : {}),
       updatedAtMs: parsed.updatedAtMs,
       dirty: Boolean(parsed.dirty),
     };

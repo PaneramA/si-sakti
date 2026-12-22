@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -131,11 +132,14 @@ export function RphEditor({
   const savedIdRef = useRef(savedId);
   savedIdRef.current = savedId;
   const draftCreationPromiseRef = useRef<Promise<string> | null>(null);
+  const autoSaveInFlightRef = useRef<Promise<void> | null>(null);
   const stagedUploadFileIdsRef = useRef<Set<string>>(new Set());
   const dirtyRef = useRef(false);
   const editVersionRef = useRef(0);
+  const syncedEditVersionRef = useRef(0);
   const localWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const serverSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const serverUpdatedAtRef = useRef(serverUpdatedAt);
   const [recoveredLocalDraft, setRecoveredLocalDraft] = useState(false);
   const [syncState, setSyncState] = useState<"idle" | "saving" | "saved" | "offline" | "error">("idle");
   const [status, setStatus] = useState<PlanStatus>(plan?.status ?? "DRAFT");
@@ -186,6 +190,7 @@ export function RphEditor({
   const [values, setValues] = useState<EditorValues>(baselineValues);
   const valuesRef = useRef(values);
   valuesRef.current = values;
+  const baselineValuesRef = useRef(baselineValues);
 
   function hasValidAutoDraftIdentity(candidate: EditorValues): boolean {
     return Boolean(
@@ -196,7 +201,7 @@ export function RphEditor({
     );
   }
 
-  function clearPendingSyncTimers() {
+  const clearPendingSyncTimers = useCallback(() => {
     if (localWriteTimerRef.current) {
       clearTimeout(localWriteTimerRef.current);
       localWriteTimerRef.current = null;
@@ -205,7 +210,7 @@ export function RphEditor({
       clearTimeout(serverSaveTimerRef.current);
       serverSaveTimerRef.current = null;
     }
-  }
+  }, []);
 
   function clearAllScopedLocalDrafts(extraPlanId?: string) {
     if (!schoolId || !actorMembershipId) return;
@@ -220,6 +225,10 @@ export function RphEditor({
     nextStage: number = currentStageRef.current,
   ) {
     if (!schoolId || !actorMembershipId || !dirtyRef.current) return;
+    const stagedUploadFileIds =
+      stagedUploadFileIdsRef.current.size > 0
+        ? Array.from(stagedUploadFileIdsRef.current)
+        : undefined;
     writeLocalRphDraft(
       schoolId,
       actorMembershipId,
@@ -227,13 +236,16 @@ export function RphEditor({
         values: nextValues as LocalDraftEditorValues,
         currentStage: nextStage,
         savedId: savedIdRef.current,
-        baseServerUpdatedAt: serverUpdatedAt,
+        baseServerUpdatedAt: serverUpdatedAtRef.current,
+        ...(stagedUploadFileIds ? { stagedUploadFileIds } : {}),
         updatedAtMs: Date.now(),
         dirty: true,
       },
       savedIdRef.current ?? "new",
     );
   }
+
+  const writeLocalSnapshotRef = useRef(writeLocalSnapshotImmediate);
 
   async function ensureSavedDraftId(): Promise<string> {
     if (savedIdRef.current) return savedIdRef.current;
@@ -257,6 +269,10 @@ export function RphEditor({
         throw new Error(result.message);
       }
       const createdId = result.value.id;
+      syncedEditVersionRef.current = Math.max(
+        syncedEditVersionRef.current,
+        attemptVersion,
+      );
       savedIdRef.current = createdId;
       setSavedId(createdId);
       setStatus(result.value.status);
@@ -286,7 +302,10 @@ export function RphEditor({
     }
   }
 
-  async function flushAutoDraftToServer() {
+  async function flushAutoDraftToServer(): Promise<void> {
+    if (autoSaveInFlightRef.current) {
+      return autoSaveInFlightRef.current;
+    }
     if (serverSaveTimerRef.current) {
       clearTimeout(serverSaveTimerRef.current);
       serverSaveTimerRef.current = null;
@@ -302,75 +321,90 @@ export function RphEditor({
     const candidate = valuesRef.current;
     if (!hasValidAutoDraftIdentity(candidate)) return;
 
-    const attemptVersion = editVersionRef.current;
-    setSyncState("saving");
-    try {
-      const wasCreating = Boolean(draftCreationPromiseRef.current);
-      if (!savedIdRef.current) {
-        const createdId = await ensureSavedDraftId();
-        if (wasCreating && editVersionRef.current === attemptVersion) {
-          return;
-        }
-        if (editVersionRef.current > attemptVersion) {
-          const syncRes = await saveAutoDraftPlan({
+    const runFlush = (async () => {
+      setSyncState("saving");
+      try {
+        let syncTargetId = savedIdRef.current;
+        if (!syncTargetId) {
+          syncTargetId = await ensureSavedDraftId();
+          if (editVersionRef.current > syncedEditVersionRef.current) {
+            const followUpVersion = editVersionRef.current;
+            const syncRes = await saveAutoDraftPlan({
+              ...valuesRef.current,
+              id: syncTargetId,
+              status: "DRAFT",
+            });
+            if (!syncRes.ok) {
+              writeLocalSnapshotImmediate();
+              setSyncState("error");
+              return;
+            }
+            syncedEditVersionRef.current = followUpVersion;
+          }
+        } else {
+          const attemptVersion = editVersionRef.current;
+          const result = await saveAutoDraftPlan({
             ...valuesRef.current,
-            id: createdId,
+            id: syncTargetId,
             status: "DRAFT",
           });
-          if (!syncRes.ok) {
+          if (!result.ok) {
+            writeLocalSnapshotImmediate();
             setSyncState("error");
             return;
           }
+          syncedEditVersionRef.current = attemptVersion;
         }
-      } else {
-        const result = await saveAutoDraftPlan({
-          ...candidate,
-          id: savedIdRef.current,
-          status: "DRAFT",
-        });
-        if (!result.ok) {
-          setSyncState("error");
-          return;
-        }
-      }
 
-      if (editVersionRef.current === attemptVersion) {
-        dirtyRef.current = false;
-        clearAllScopedLocalDrafts();
-        setRecoveredLocalDraft(false);
-        setSyncState("saved");
-      } else {
-        writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        if (editVersionRef.current === syncedEditVersionRef.current) {
+          dirtyRef.current = false;
+          clearAllScopedLocalDrafts(syncTargetId);
+          setRecoveredLocalDraft(false);
+          setSyncState("saved");
+        } else {
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          if (
+            statusRef.current === "DRAFT" &&
+            hasValidAutoDraftIdentity(valuesRef.current)
+          ) {
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setSyncState("offline");
+            } else {
+              if (serverSaveTimerRef.current) {
+                clearTimeout(serverSaveTimerRef.current);
+              }
+              serverSaveTimerRef.current = setTimeout(() => {
+                void flushAutoDraftRef.current();
+              }, SERVER_AUTOSAVE_DEBOUNCE_MS);
+            }
+          }
+        }
+      } catch {
+        writeLocalSnapshotImmediate();
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
       }
-    } catch {
-      writeLocalSnapshotImmediate();
-      setSyncState(
-        typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
-      );
+    })();
+
+    autoSaveInFlightRef.current = runFlush;
+    try {
+      await runFlush;
+    } finally {
+      if (autoSaveInFlightRef.current === runFlush) {
+        autoSaveInFlightRef.current = null;
+      }
     }
   }
 
   const flushAutoDraftRef = useRef(flushAutoDraftToServer);
-  flushAutoDraftRef.current = flushAutoDraftToServer;
 
-  function scheduleSync(nextValues: EditorValues, nextStage: number) {
+  function scheduleSync(nextValues: EditorValues) {
     if (schoolId && actorMembershipId) {
       if (localWriteTimerRef.current) clearTimeout(localWriteTimerRef.current);
       localWriteTimerRef.current = setTimeout(() => {
         localWriteTimerRef.current = null;
-        writeLocalRphDraft(
-          schoolId,
-          actorMembershipId,
-          {
-            values: nextValues as LocalDraftEditorValues,
-            currentStage: nextStage,
-            savedId: savedIdRef.current,
-            baseServerUpdatedAt: serverUpdatedAt,
-            updatedAtMs: Date.now(),
-            dirty: true,
-          },
-          savedIdRef.current ?? "new",
-        );
+        writeLocalSnapshotImmediate();
       }, LOCAL_WRITE_THROTTLE_MS);
     }
 
@@ -401,7 +435,7 @@ export function RphEditor({
     setValues(nextValues);
     dirtyRef.current = true;
     editVersionRef.current += 1;
-    scheduleSync(nextValues, currentStageRef.current);
+    scheduleSync(nextValues);
   }
 
   function navigateStage(nextStageOrUpdater: number | ((stage: number) => number)) {
@@ -430,12 +464,13 @@ export function RphEditor({
         ).catch(() => undefined);
       }
     }
-    valuesRef.current = baselineValues;
-    setValues(baselineValues);
+    valuesRef.current = baselineValuesRef.current;
+    setValues(baselineValuesRef.current);
     currentStageRef.current = 0;
     setCurrentStage(0);
     dirtyRef.current = false;
     editVersionRef.current = 0;
+    syncedEditVersionRef.current = 0;
     setRecoveredLocalDraft(false);
     setSyncState(
       typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "idle",
@@ -443,61 +478,75 @@ export function RphEditor({
   }
 
   useEffect(() => {
+    serverUpdatedAtRef.current = serverUpdatedAt;
+    baselineValuesRef.current = baselineValues;
+    flushAutoDraftRef.current = flushAutoDraftToServer;
+    writeLocalSnapshotRef.current = writeLocalSnapshotImmediate;
+  });
+
+  useEffect(() => {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setSyncState("offline");
     }
 
-    if (schoolId && actorMembershipId) {
-      const snapshot = readLocalRphDraft(
-        schoolId,
-        actorMembershipId,
-        plan?.id ?? "new",
-      );
-      if (snapshot?.dirty) {
-        const serverMs = serverUpdatedAt ? Date.parse(serverUpdatedAt) : 0;
-        const shouldRestore = !plan?.id || !serverMs || snapshot.updatedAtMs > serverMs;
-        if (shouldRestore) {
-          const restored: EditorValues = {
-            ...baselineValues,
-            ...snapshot.values,
-            openingItems: resolveActivityItems(
-              snapshot.values.openingItems,
-              snapshot.values.opening,
-            ),
-            mainActivityItems: resolveActivityItems(
-              snapshot.values.mainActivityItems,
-              snapshot.values.mainActivities,
-            ),
-            closingItems: resolveActivityItems(
-              snapshot.values.closingItems,
-              snapshot.values.closing,
-            ),
-          };
-          const restoredStage = Math.min(
-            stageLabels.length - 1,
-            Math.max(0, snapshot.currentStage),
-          );
-          valuesRef.current = restored;
-          setValues(restored);
-          currentStageRef.current = restoredStage;
-          setCurrentStage(restoredStage);
-          if (snapshot.savedId && !savedIdRef.current) {
-            savedIdRef.current = snapshot.savedId;
-            setSavedId(snapshot.savedId);
-          }
-          dirtyRef.current = true;
-          editVersionRef.current += 1;
-          setRecoveredLocalDraft(true);
-        }
-      }
-    }
+    if (!schoolId || !actorMembershipId) return;
 
+    const snapshot = readLocalRphDraft(
+      schoolId,
+      actorMembershipId,
+      plan?.id ?? "new",
+    );
+    if (!snapshot?.dirty) return;
+
+    const serverMs = serverUpdatedAtRef.current
+      ? Date.parse(serverUpdatedAtRef.current)
+      : 0;
+    const shouldRestore = !plan?.id || !serverMs || snapshot.updatedAtMs > serverMs;
+    if (!shouldRestore) return;
+
+    const restored: EditorValues = {
+      ...baselineValuesRef.current,
+      ...snapshot.values,
+      openingItems: resolveActivityItems(
+        snapshot.values.openingItems,
+        snapshot.values.opening,
+      ),
+      mainActivityItems: resolveActivityItems(
+        snapshot.values.mainActivityItems,
+        snapshot.values.mainActivities,
+      ),
+      closingItems: resolveActivityItems(
+        snapshot.values.closingItems,
+        snapshot.values.closing,
+      ),
+    };
+    const restoredStage = Math.min(
+      stageLabels.length - 1,
+      Math.max(0, snapshot.currentStage),
+    );
+    valuesRef.current = restored;
+    setValues(restored);
+    currentStageRef.current = restoredStage;
+    setCurrentStage(restoredStage);
+    if (snapshot.savedId && !savedIdRef.current) {
+      savedIdRef.current = snapshot.savedId;
+      setSavedId(snapshot.savedId);
+    }
+    if (snapshot.stagedUploadFileIds?.length) {
+      stagedUploadFileIdsRef.current = new Set(snapshot.stagedUploadFileIds);
+    }
+    dirtyRef.current = true;
+    editVersionRef.current += 1;
+    setRecoveredLocalDraft(true);
+  }, [schoolId, actorMembershipId, plan?.id]);
+
+  useEffect(() => {
     function handleOffline() {
       if (serverSaveTimerRef.current) {
         clearTimeout(serverSaveTimerRef.current);
         serverSaveTimerRef.current = null;
       }
-      writeLocalSnapshotImmediate();
+      writeLocalSnapshotRef.current();
       setSyncState("offline");
     }
 
@@ -510,8 +559,11 @@ export function RphEditor({
 
     function handlePageHideOrBlur() {
       if (!dirtyRef.current) return;
-      writeLocalSnapshotImmediate();
-      if (statusRef.current === "DRAFT" && (typeof navigator === "undefined" || navigator.onLine)) {
+      writeLocalSnapshotRef.current();
+      if (
+        statusRef.current === "DRAFT" &&
+        (typeof navigator === "undefined" || navigator.onLine)
+      ) {
         void flushAutoDraftRef.current();
       }
     }
@@ -528,15 +580,16 @@ export function RphEditor({
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      if (dirtyRef.current) {
+        writeLocalSnapshotRef.current();
+      }
       clearPendingSyncTimers();
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("pagehide", handlePageHideOrBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-    // Intentionally initialize draft recovery once per mounted plan/identity context.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schoolId, actorMembershipId, plan?.id, serverUpdatedAt]);
+  }, [clearPendingSyncTimers]);
 
   async function handleUploadRowImage(
     rowIndex: number,
@@ -560,6 +613,7 @@ export function RphEditor({
     }
 
     const uploadedFileId = payload.file.id;
+    clearPendingSyncTimers();
     const baseItems =
       valuesRef.current.mainActivityItems.length > 0
         ? valuesRef.current.mainActivityItems
@@ -575,17 +629,59 @@ export function RphEditor({
     };
     valuesRef.current = nextValues;
     setValues(nextValues);
+    editVersionRef.current += 1;
+    const uploadVersion = editVersionRef.current;
 
     if (statusRef.current === "DRAFT") {
-      await saveAutoDraftPlan({ ...nextValues, id: planId, status: "DRAFT" });
-      dirtyRef.current = false;
-      clearAllScopedLocalDrafts(planId);
-      setSyncState("saved");
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+        setSyncState("offline");
+        return { fileId: uploadedFileId };
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Proceed with syncing latest upload state
+        }
+      }
+      setSyncState("saving");
+      try {
+        const syncRes = await saveAutoDraftPlan({
+          ...nextValues,
+          id: planId,
+          status: "DRAFT",
+        });
+        if (!syncRes.ok) {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          setSyncState("error");
+        } else {
+          syncedEditVersionRef.current = Math.max(
+            syncedEditVersionRef.current,
+            uploadVersion,
+          );
+          if (editVersionRef.current === uploadVersion) {
+            dirtyRef.current = false;
+            clearAllScopedLocalDrafts(planId);
+            setRecoveredLocalDraft(false);
+            setSyncState("saved");
+          } else {
+            dirtyRef.current = true;
+            writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          }
+        }
+      } catch {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
+      }
     } else {
       stagedUploadFileIdsRef.current.add(uploadedFileId);
       dirtyRef.current = true;
-      editVersionRef.current += 1;
-      writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
       if (previousFileId && stagedUploadFileIdsRef.current.has(previousFileId)) {
         stagedUploadFileIdsRef.current.delete(previousFileId);
         void fetch(
@@ -593,16 +689,28 @@ export function RphEditor({
           { method: "DELETE" },
         ).catch(() => undefined);
       }
+      writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
     }
 
     return { fileId: uploadedFileId };
   }
 
-  async function handleRemoveRowImage(rowIndex: number, fileId: string) {
+  async function handleRemoveRowImage(
+    rowIndex: number,
+    fileId: string,
+    mode: "photo-only" | "delete-row" = "photo-only",
+  ) {
+    clearPendingSyncTimers();
     const planId = savedIdRef.current;
-    const nextItems = valuesRef.current.mainActivityItems.map((row, index) =>
-      index === rowIndex ? { time: row.time, activity: row.activity } : row,
-    );
+    const currentItems = valuesRef.current.mainActivityItems;
+    const nextItems =
+      mode === "delete-row"
+        ? currentItems.length <= 1
+          ? []
+          : currentItems.filter((_, index) => index !== rowIndex)
+        : currentItems.map((row, index) =>
+            index === rowIndex ? { time: row.time, activity: row.activity } : row,
+          );
     const nextValues: EditorValues = {
       ...valuesRef.current,
       mainActivityItems: nextItems,
@@ -610,20 +718,66 @@ export function RphEditor({
     };
     valuesRef.current = nextValues;
     setValues(nextValues);
+    editVersionRef.current += 1;
+    const removeVersion = editVersionRef.current;
 
-    if (!planId) return;
+    if (!planId) {
+      dirtyRef.current = true;
+      writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+      return;
+    }
 
     if (statusRef.current === "DRAFT") {
-      await saveAutoDraftPlan({ ...nextValues, id: planId, status: "DRAFT" });
-      dirtyRef.current = false;
-      clearAllScopedLocalDrafts(planId);
-      setSyncState("saved");
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
+        setSyncState("offline");
+        return;
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Proceed with syncing latest removal state
+        }
+      }
+      setSyncState("saving");
+      try {
+        const syncRes = await saveAutoDraftPlan({
+          ...nextValues,
+          id: planId,
+          status: "DRAFT",
+        });
+        if (!syncRes.ok) {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+          setSyncState("error");
+          return;
+        }
+        syncedEditVersionRef.current = Math.max(
+          syncedEditVersionRef.current,
+          removeVersion,
+        );
+        if (editVersionRef.current === removeVersion) {
+          dirtyRef.current = false;
+          clearAllScopedLocalDrafts(planId);
+          setRecoveredLocalDraft(false);
+          setSyncState("saved");
+        } else {
+          dirtyRef.current = true;
+          writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        }
+      } catch {
+        dirtyRef.current = true;
+        writeLocalSnapshotImmediate(valuesRef.current, currentStageRef.current);
+        setSyncState(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
+        );
+      }
       return;
     }
 
     dirtyRef.current = true;
-    editVersionRef.current += 1;
-    writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
     if (stagedUploadFileIdsRef.current.has(fileId)) {
       stagedUploadFileIdsRef.current.delete(fileId);
       void fetch(
@@ -631,6 +785,7 @@ export function RphEditor({
         { method: "DELETE" },
       ).catch(() => undefined);
     }
+    writeLocalSnapshotImmediate(nextValues, currentStageRef.current);
   }
 
   function run(operation: () => Promise<void>) {
@@ -650,10 +805,25 @@ export function RphEditor({
     const nextStatus = requested === "READY" || requested === "DONE" ? requested : "DRAFT";
     clearPendingSyncTimers();
     run(async () => {
+      if (draftCreationPromiseRef.current) {
+        try {
+          await draftCreationPromiseRef.current;
+        } catch {
+          // Manual submit will persist directly if background creation failed
+        }
+      }
+      if (autoSaveInFlightRef.current) {
+        try {
+          await autoSaveInFlightRef.current;
+        } catch {
+          // Manual submit sends the latest state regardless of prior background error
+        }
+      }
       const result = await savePlan({ ...valuesRef.current, id: savedIdRef.current, status: nextStatus });
       if (!result.ok) { setFeedback({ message: result.message, failed: true }); return; }
       stagedUploadFileIdsRef.current.clear();
       dirtyRef.current = false;
+      syncedEditVersionRef.current = editVersionRef.current;
       clearAllScopedLocalDrafts(result.value.id);
       setRecoveredLocalDraft(false);
       setSyncState("saved");
@@ -781,8 +951,13 @@ export function RphEditor({
               Offline — tersimpan di perangkat
             </span>
           )}
+          {syncState === "error" && (
+            <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200">
+              Gagal sinkronisasi draf — tersimpan lokal
+            </span>
+          )}
           {recoveredLocalDraft && (
-            <div className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200">
               <span>Draf lokal dipulihkan</span>
               <button
                 className="cursor-pointer font-bold text-[#0F5C58] underline"

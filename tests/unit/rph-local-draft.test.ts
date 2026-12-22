@@ -88,4 +88,18 @@ describe("RPH local draft storage helpers", () => {
     clearLocalRphDraft("school-1", "mem-a");
     expect(hasPendingNewLocalDraft("school-1", "mem-a", 1_005_000)).toBe(false);
   });
+
+  it("sanitizes and deduplicates stagedUploadFileIds while omitting empty values", () => {
+    const key = buildLocalDraftKey("school-1", "mem-a", "plan-1");
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...sampleSnapshot({ savedId: "plan-1" }),
+        stagedUploadFileIds: [" file-a ", "", "file-a", 42, "file-b"],
+      }),
+    );
+
+    const restored = readLocalRphDraft("school-1", "mem-a", "plan-1", 1_005_000);
+    expect(restored?.stagedUploadFileIds).toEqual(["file-a", "file-b"]);
+  });
 });

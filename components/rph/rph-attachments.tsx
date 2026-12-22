@@ -117,16 +117,21 @@ export function RphAttachmentsPanel({
               </div>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-slate-500">{formatBytes(item.sizeBytes)}</span>
-                {canEdit && (
-                  <button
-                    className="min-h-11 rounded-[5px] border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-60"
-                    disabled={busyId === item.fileId}
-                    onClick={() => removeAttachment(item.fileId)}
-                    type="button"
-                  >
-                    {busyId === item.fileId ? "Menghapus…" : "Hapus"}
-                  </button>
-                )}
+                {canEdit &&
+                  (item.inlineActivity ? (
+                    <span className="text-xs text-stone-500">
+                      Hapus lewat Kegiatan inti
+                    </span>
+                  ) : (
+                    <button
+                      className="min-h-11 rounded-[5px] border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-60"
+                      disabled={busyId === item.fileId}
+                      onClick={() => removeAttachment(item.fileId)}
+                      type="button"
+                    >
+                      {busyId === item.fileId ? "Menghapus…" : "Hapus"}
+                    </button>
+                  ))}
               </div>
             </li>
           ))}

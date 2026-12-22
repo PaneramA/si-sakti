@@ -7,7 +7,9 @@ export default async function DashboardPage() {
   const membership = await requireActiveMembership();
   const model = await getDashboardModel(membership);
 
-  if (model.kind === "superuser") return <SuperuserDashboard model={model} />;
+  if (model.kind === "superuser") {
+    return <SuperuserDashboard model={model} withShell={false} />;
+  }
   const stats = await getSchoolDashboardStats(membership, model.allowedModules);
-  return <SchoolDashboard model={model} stats={stats} />;
+  return <SchoolDashboard model={model} stats={stats} withShell={false} />;
 }

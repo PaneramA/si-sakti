@@ -51,6 +51,7 @@ export function RphPlanWorkspace({
   const router = useRouter();
   const duplicateBusy = useRef(false);
   const [editing, setEditing] = useState(editable && initialEditing);
+  const [mobileTab, setMobileTab] = useState<"editor" | "preview">("editor");
   const [reassignOpen, setReassignOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [duplicating, startDuplicateTransition] = useTransition();
@@ -59,13 +60,8 @@ export function RphPlanWorkspace({
   function handleToggleEdit() {
     setEditing((current) => {
       const next = !current;
-      if (next && typeof window !== "undefined" && window.innerWidth < 1280) {
-        window.requestAnimationFrame(() => {
-          document.getElementById("rph-editor-column")?.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-          });
-        });
+      if (next) {
+        setMobileTab("editor");
       }
       return next;
     });
@@ -104,42 +100,75 @@ export function RphPlanWorkspace({
       )}
 
       {showEditor && (
-        <div className="flex flex-wrap gap-2 xl:hidden" data-print-hidden>
-          <a
-            className="rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5C58]"
-            href="#rph-preview-document"
+        <div
+          aria-label="Tampilan workspace RPH mobile"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-stone-200/90 bg-white p-1 shadow-2xs xl:hidden"
+          data-print-hidden
+          role="group"
+        >
+          <button
+            aria-pressed={mobileTab === "editor"}
+            className={`min-h-9 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              mobileTab === "editor"
+                ? "bg-[#0F5C58] text-white shadow-2xs"
+                : "text-stone-600 hover:bg-stone-100"
+            }`}
+            onClick={() => setMobileTab("editor")}
+            type="button"
           >
-            Pratinjau Dokumen
-          </a>
-          <a
-            className="rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5C58]"
-            href="#rph-editor-column"
+            Edit RPH
+          </button>
+          <button
+            aria-pressed={mobileTab === "preview"}
+            className={`min-h-9 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              mobileTab === "preview"
+                ? "bg-[#0F5C58] text-white shadow-2xs"
+                : "text-stone-600 hover:bg-stone-100"
+            }`}
+            onClick={() => setMobileTab("preview")}
+            type="button"
           >
-            Edit RPH ↓
-          </a>
+            Pratinjau
+          </button>
         </div>
       )}
 
       <div
         className={
           showEditor
-            ? "rph-print-grid grid gap-6 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] xl:items-start"
-            : "mx-auto max-w-4xl space-y-5"
+            ? "rph-print-grid grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] xl:items-start"
+            : "mx-auto min-w-0 max-w-4xl space-y-5"
         }
       >
-        <RphDetail
-          canDuplicate={canDuplicate}
-          canEdit={editable}
-          canReassignGroup={canReassignGroup}
-          duplicating={duplicating}
-          editing={showEditor}
-          letterhead={letterhead}
-          onDuplicate={handleDuplicate}
-          onOpenReassign={() => setReassignOpen(true)}
-          onToggleEdit={handleToggleEdit}
-          plan={view}
-        />
-        <div className="space-y-4" data-print-hidden id="rph-editor-column">
+        <div
+          className={
+            showEditor && mobileTab === "editor"
+              ? "hidden min-w-0 print:block! xl:block"
+              : "min-w-0"
+          }
+        >
+          <RphDetail
+            canDuplicate={canDuplicate}
+            canEdit={editable}
+            canReassignGroup={canReassignGroup}
+            duplicating={duplicating}
+            editing={showEditor}
+            letterhead={letterhead}
+            onDuplicate={handleDuplicate}
+            onOpenReassign={() => setReassignOpen(true)}
+            onToggleEdit={handleToggleEdit}
+            plan={view}
+          />
+        </div>
+        <div
+          className={
+            showEditor && mobileTab === "preview"
+              ? "hidden min-w-0 space-y-4 xl:block"
+              : "min-w-0 space-y-4"
+          }
+          data-print-hidden
+          id="rph-editor-column"
+        >
           {showEditor && (
             <RphEditor
               groups={groups}

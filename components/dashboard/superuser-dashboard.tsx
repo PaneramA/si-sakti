@@ -47,8 +47,10 @@ type SuperuserDashboardModel = {
 
 export async function SuperuserDashboard({
   model,
+  withShell = true,
 }: {
   model: SuperuserDashboardModel;
+  withShell?: boolean;
 }) {
   const recent = await recentAuditForManagedSchools();
   const metrics = [
@@ -57,15 +59,7 @@ export async function SuperuserDashboard({
     ["Total guru", model.teacherCount, StudentsIcon, "bg-emerald-50 text-emerald-700"],
   ] as const;
 
-  return (
-    <DashboardShell
-      navigation={[
-        { label: "Dashboard", href: "#ringkasan", icon: "dashboard" },
-        { label: "Kelola sekolah", href: "/superuser/schools", icon: "schools" },
-      ]}
-      subtitle="Pengelolaan pusat"
-      title="Dashboard Superuser"
-    >
+  const content = (
       <div className="w-full space-y-5 px-3.5 py-4 sm:px-5 lg:px-6">
         <header className="animate-enter flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-teal-900/10 bg-gradient-to-br from-[#0F5C58] via-[#136E69] to-[#19857E] p-5 text-white shadow-md shadow-teal-950/10 sm:p-6">
           <div>
@@ -139,6 +133,22 @@ export async function SuperuserDashboard({
           )}
         </section>
       </div>
+  );
+
+  if (!withShell) {
+    return content;
+  }
+
+  return (
+    <DashboardShell
+      navigation={[
+        { label: "Dashboard", href: "#ringkasan", icon: "dashboard" },
+        { label: "Kelola sekolah", href: "/superuser/schools", icon: "schools" },
+      ]}
+      subtitle="Pengelolaan pusat"
+      title="Dashboard Superuser"
+    >
+      {content}
     </DashboardShell>
   );
 }

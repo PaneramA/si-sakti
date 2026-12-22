@@ -134,3 +134,20 @@ docker compose -f docker-compose.prod.yml build app migrate
 docker compose -f docker-compose.prod.yml run --rm migrate
 docker compose -f docker-compose.prod.yml up -d app
 ```
+
+---
+
+## 7. Pembersihan Aman Ruang Disk VPS (Jika Berbagi dengan Aplikasi Lain)
+
+Agar penyimpanan VPS tetap lega pasca-update tanpa menyentuh database, volume, maupun container aplikasi lain yang berjalan di server yang sama:
+
+```bash
+# Hapus arsip transfer aplikasi jika docker load sudah selesai
+rm -f ~/aplikasi-sekolah-app.tar
+
+# Hapus image lama yang sudah tidak terpakai (dangling) & cache build Docker saja
+docker image prune -f
+docker builder prune -f
+```
+
+> **Peringatan:** jangan jalankan `docker system prune --volumes` di VPS yang menampung aplikasi lain karena berisiko menghapus volume/image aplikasi lain yang kebetulan sedang berhenti.

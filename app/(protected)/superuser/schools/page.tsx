@@ -1,6 +1,5 @@
 import { redirect } from "next/navigation";
 
-import { SchoolPageShell } from "../../../../components/dashboard/school-page-shell";
 import { SchoolsView } from "../../../../components/users/schools-view";
 import { db } from "../../../../lib/core/db";
 import { requireActiveMembership } from "../../../../lib/core/school-context";
@@ -26,17 +25,15 @@ export default async function SchoolsPage() {
   const activeSchool = schools.find((school) => school.id === actor.schoolId);
 
   return (
-    <SchoolPageShell>
-      <SchoolsView
-        activeSchoolId={actor.schoolId}
-        activeSchoolName={activeSchool?.name ?? ""}
-        principals={principals.map(({ user }) => user)}
-        schools={schools.map((school) => ({
-          id: school.id,
-          name: school.name,
-          principalCount: school._count.memberships,
-        }))}
-      />
-    </SchoolPageShell>
+    <SchoolsView
+      activeSchoolId={actor.schoolId}
+      activeSchoolName={activeSchool?.name ?? ""}
+      principals={principals.map(({ user }) => user)}
+      schools={schools.map((school) => ({
+        id: school.id,
+        name: school.name,
+        principalCount: school._count.memberships,
+      }))}
+    />
   );
 }

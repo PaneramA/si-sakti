@@ -6,9 +6,11 @@ import { db } from "./db";
 import {
   type ActiveMembership,
   type ModuleKey,
+  type PermissionLevel,
   canAccess,
   permissionFor,
 } from "./permissions";
+import { requestMembershipSnapshots } from "./request-snapshot";
 
 export class MembershipRequiredError extends Error {
   constructor() {
@@ -35,28 +37,116 @@ async function fetchActiveMembership(
   client: Prisma.TransactionClient,
 ): Promise<ActiveMembership> {
   const session = await requireSession();
-  const userContext = await client.user.findUnique({
+  if (client !== db) {
+    const userContext = await client.user.findUnique({
+      where: { id: session.user.id },
+      select: { activeSchoolId: true },
+    });
+
+    if (!userContext?.activeSchoolId) {
+      throw new MembershipRequiredError();
+    }
+
+    const membership = await client.schoolMembership.findFirst({
+      where: {
+        userId: session.user.id,
+        schoolId: userContext.activeSchoolId,
+      },
+      select: { userId: true, schoolId: true, role: true },
+    });
+
+    if (!membership) {
+      throw new MembershipRequiredError();
+    }
+
+    return membership;
+  }
+
+  const userContext = (await client.user.findUnique({
     where: { id: session.user.id },
-    select: { activeSchoolId: true },
-  });
+    select: {
+      activeSchoolId: true,
+      memberships: {
+        select: {
+          id: true,
+          userId: true,
+          schoolId: true,
+          role: true,
+          school: {
+            select: {
+              name: true,
+              logoFile: { select: { id: true, archivedAt: true } },
+            },
+          },
+          permissions: { select: { module: true, level: true } },
+          assignedClasses: { select: { classId: true } },
+        },
+      },
+    },
+  })) as
+    | {
+        activeSchoolId: string | null;
+        memberships?: Array<{
+          id: string;
+          userId: string;
+          schoolId: string;
+          role: ActiveMembership["role"];
+          school?: {
+            name: string;
+            logoFile: { id: string; archivedAt: Date | null } | null;
+          };
+          permissions?: Array<{ module: ModuleKey; level: PermissionLevel }>;
+          assignedClasses?: Array<{ classId: string }>;
+        }>;
+      }
+    | null;
 
   if (!userContext?.activeSchoolId) {
     throw new MembershipRequiredError();
   }
 
-  const membership = await client.schoolMembership.findFirst({
-    where: {
-      userId: session.user.id,
-      schoolId: userContext.activeSchoolId,
-    },
-    select: { userId: true, schoolId: true, role: true },
-  });
+  if (!Array.isArray(userContext.memberships)) {
+    const membership = await client.schoolMembership.findFirst({
+      where: {
+        userId: session.user.id,
+        schoolId: userContext.activeSchoolId,
+      },
+      select: { userId: true, schoolId: true, role: true },
+    });
 
-  if (!membership) {
+    if (!membership) {
+      throw new MembershipRequiredError();
+    }
+
+    return membership;
+  }
+
+  const active = userContext.memberships.find(
+    (entry) => entry.schoolId === userContext.activeSchoolId,
+  );
+  if (!active) {
     throw new MembershipRequiredError();
   }
 
-  return membership;
+  const result: ActiveMembership = {
+    userId: active.userId,
+    schoolId: active.schoolId,
+    role: active.role,
+  };
+  requestMembershipSnapshots.set(result, {
+    membershipId: active.id,
+    schoolName: active.school?.name ?? "",
+    schoolLogoFileId:
+      active.school?.logoFile && !active.school.logoFile.archivedAt
+        ? active.school.logoFile.id
+        : null,
+    permissions: active.permissions ?? [],
+    assignedClassIds: (active.assignedClasses ?? []).map(
+      ({ classId }) => classId,
+    ),
+  });
+
+  return result;
 }
 
 const fetchCachedActiveMembership = cache(() => fetchActiveMembership(db));

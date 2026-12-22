@@ -24,3 +24,8 @@ debug.log
 .env
 .env.*
 storage
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.sql

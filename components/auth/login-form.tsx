@@ -50,7 +50,6 @@ export function LoginForm() {
       }
 
       router.replace("/dashboard");
-      router.refresh();
     } catch {
       setErrorMessage(
         "Tidak dapat menghubungi server. Silakan coba beberapa saat lagi.",

@@ -8,6 +8,7 @@ import {
   type PermissionLevel,
   canAccess,
 } from "./permissions";
+import { requestMembershipSnapshots } from "./request-snapshot";
 import { requireActiveMembership } from "./school-context";
 
 export type ModuleContext = {
@@ -30,6 +31,45 @@ async function loadModuleContext(
     }
 > {
   const membership = await requireActiveMembership(client);
+  if (client === db) {
+    const snapshot = requestMembershipSnapshots.get(membership);
+    if (snapshot) {
+      if (membership.role === "SUPERUSER") {
+        return { denied: true };
+      }
+      if (membership.role === "PRINCIPAL") {
+        return {
+          denied: false,
+          context: {
+            membership,
+            membershipId: snapshot.membershipId,
+            level: "MANAGE",
+            canManage: true,
+            assignedClassIds: [],
+          },
+        };
+      }
+      const level: PermissionLevel =
+        snapshot.permissions.find((entry) => entry.module === module)?.level ??
+        "NONE";
+      if (level !== "VIEW" && level !== "MANAGE") {
+        return { denied: true };
+      }
+      return {
+        denied: false,
+        context: {
+          membership,
+          membershipId: snapshot.membershipId,
+          level,
+          canManage: canAccess(level, "MANAGE"),
+          assignedClassIds: includeAssignedClasses
+            ? snapshot.assignedClassIds
+            : [],
+        },
+      };
+    }
+  }
+
   const persistedMembership = await client.schoolMembership.findFirst({
     where: {
       userId: membership.userId,

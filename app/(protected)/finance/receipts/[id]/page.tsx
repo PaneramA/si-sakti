@@ -1,6 +1,5 @@
 import { notFound, redirect } from "next/navigation";
 
-import { SchoolPageShell } from "../../../../../components/dashboard/school-page-shell";
 import { ReceiptView } from "../../../../../components/finance/receipt-view";
 import {
   FinanceAuthorizationError,
@@ -15,11 +14,7 @@ export default async function ReceiptPage({
 }) {
   const { id } = await params;
   const receipt = await loadReceipt(id);
-  return (
-    <SchoolPageShell>
-      <ReceiptView receipt={receipt} />
-    </SchoolPageShell>
-  );
+  return <ReceiptView receipt={receipt} />;
 }
 
 async function loadReceipt(id: string) {

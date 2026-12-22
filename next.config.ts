@@ -21,6 +21,15 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   output: "standalone",
   allowedDevOrigins: getAllowedDevOrigins(),
+  outputFileTracingExcludes: {
+    "/*": [
+      "node_modules/**/@prisma/client/runtime/*cockroachdb*",
+      "node_modules/**/@prisma/client/runtime/*mysql*",
+      "node_modules/**/@prisma/client/runtime/*sqlite*",
+      "node_modules/**/@prisma/client/runtime/*sqlserver*",
+      "node_modules/**/.prisma/client/*.tmp*",
+    ],
+  },
 };
 
 export default nextConfig;

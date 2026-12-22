@@ -55,6 +55,7 @@ next-env.d.ts
 # local uploads, DB dumps & deploy archives
 /storage/
 /*.sql
+/*.tar
 /*.tar.gz
 /*.tgz
 /*.zip

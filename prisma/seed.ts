@@ -62,7 +62,7 @@ const identities: SeedIdentity[] = [
 ];
 
 async function seedIdentity(identity: SeedIdentity, schoolId: string) {
-  const password = await hash(identity.password, 12);
+  const password = await hash(identity.password, 10);
   const user = await prisma.user.upsert({
     where: { email: identity.email },
     update: {

@@ -346,4 +346,53 @@ describe("RPH editor", () => {
       }),
     );
   });
+
+  it("keeps the 5-step indicator in a 5-column mobile grid and pins sticky mobile navigation", async () => {
+    await act(async () => root.render(<RphEditor {...props} />));
+
+    const ol = container.querySelector('nav[aria-label="Tahapan pengisian RPH"] ol');
+    expect(ol?.className).toContain("grid-cols-5");
+    expect(ol?.className).not.toContain("min-w-max");
+
+    const stepLabels = container.querySelectorAll(
+      'nav[aria-label="Tahapan pengisian RPH"] li button > span:last-child',
+    );
+    expect(stepLabels.length).toBe(5);
+    expect(stepLabels[0]?.className).toContain("sr-only");
+    expect(stepLabels[0]?.className).toContain("sm:not-sr-only");
+
+    const nextButton = Array.from(container.querySelectorAll<HTMLButtonElement>("form button")).find(
+      (btn) => btn.textContent?.trim() === "Lanjut",
+    );
+    const navBar = nextButton?.parentElement;
+    expect(navBar?.className).toContain("sticky");
+    expect(navBar?.className).toContain("bottom-[4.35rem]");
+  });
+
+  it("renders Stage 3 mobile activity sub-tabs and toggles active section panels", async () => {
+    await act(async () => root.render(<RphEditor {...props} />));
+    await goToStage(3);
+
+    const subTabNav = container.querySelector('[aria-label="Subbagian kegiatan RPH"]');
+    expect(subTabNav).not.toBeNull();
+    const tabButtons = Array.from(subTabNav!.querySelectorAll<HTMLButtonElement>("button"));
+    expect(tabButtons.map((b) => b.textContent?.replace(/\d+/g, "").trim())).toEqual([
+      "Pembuka",
+      "Inti",
+      "Penutup",
+      "Media",
+    ]);
+    expect(tabButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const mainSection = container.querySelector('[data-activity-section="main"]');
+    const openingSection = container.querySelector('[data-activity-section="opening"]');
+    expect(openingSection?.className).not.toContain("hidden");
+    expect(mainSection?.className).toContain("hidden");
+    expect(mainSection?.className).toContain("sm:block");
+
+    await act(async () => tabButtons[1]!.click());
+    expect(tabButtons[1]?.getAttribute("aria-pressed")).toBe("true");
+    expect(mainSection?.className).not.toContain("hidden");
+    expect(openingSection?.className).toContain("hidden");
+  });
 });

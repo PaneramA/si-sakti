@@ -319,6 +319,8 @@ model RphPlan {
   assessmentFocus      String
   assessmentTechniques String
   status               RphPlanStatus      @default(DRAFT)
+  trashedAt            DateTime?
+  previousStatus       RphPlanStatus?
   reflectionSuccess    String?
   reflectionResponse   String?
   reflectionFollowUp   String?
@@ -332,6 +334,7 @@ model RphPlan {
   attachments          RphAttachment[]
 
   @@unique([schoolId, id])
+  @@index([schoolId, trashedAt])
   @@index([schoolId, learningGroupId, date])
   @@index([schoolId, date])
   @@index([creatorMembershipId, date])
@@ -465,11 +468,12 @@ model FileAsset {
 }
 
 model RphAttachment {
-  id        String    @id @default(cuid())
-  schoolId  String
-  planId    String
-  fileId    String
-  createdAt DateTime  @default(now())
+  id             String    @id @default(cuid())
+  schoolId       String
+  planId         String
+  fileId         String
+  inlineActivity Boolean   @default(false)
+  createdAt      DateTime  @default(now())
   school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   plan      RphPlan   @relation(fields: [schoolId, planId], references: [schoolId, id], onDelete: Cascade)
   file      FileAsset @relation(fields: [schoolId, fileId], references: [schoolId, id], onDelete: Cascade)

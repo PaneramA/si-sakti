@@ -53,7 +53,8 @@ export async function rehashLegacyPasswordIfNeeded(
     },
   });
 
-  const currentHash = user?.accounts[0]?.password ?? user?.passwordHash;
+  const accountHash = user?.accounts[0]?.password;
+  const currentHash = accountHash ?? user?.passwordHash;
   if (!user || !currentHash) {
     return;
   }
@@ -73,16 +74,26 @@ export async function rehashLegacyPasswordIfNeeded(
   }
 
   const nextHash = await hash(plainPassword, 10);
-  await db.$transaction([
-    db.user.update({
-      where: { id: user.id },
+  await db.$transaction(async (tx) => {
+    if (accountHash) {
+      const updatedAccount = await tx.account.updateMany({
+        where: { userId: user.id, providerId: "credential", password: currentHash },
+        data: { password: nextHash },
+      });
+      if (updatedAccount.count === 0) return;
+
+      await tx.user.updateMany({
+        where: { id: user.id, passwordHash: user.passwordHash },
+        data: { passwordHash: nextHash },
+      });
+      return;
+    }
+
+    await tx.user.updateMany({
+      where: { id: user.id, passwordHash: currentHash },
       data: { passwordHash: nextHash },
-    }),
-    db.account.updateMany({
-      where: { userId: user.id, providerId: "credential" },
-      data: { password: nextHash },
-    }),
-  ]);
+    });
+  });
 }
 
 export function withEmailSignInAudit(

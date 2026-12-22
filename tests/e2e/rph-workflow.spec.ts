@@ -153,6 +153,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
         const nextBox = await editor.getByRole("button", { name: "Lanjut" }).boundingBox();
         expect(nextBox).not.toBeNull();
         expect(nextBox!.x + nextBox!.width).toBeLessThanOrEqual(viewport.width);
+        expect(nextBox!.y + nextBox!.height).toBeLessThanOrEqual(viewport.height - 60);
       }
       await editor.getByRole("combobox", { name: /^Kelompok/ }).selectOption({ label: groupName });
       await editor.getByLabel("Tanggal", { exact: true }).fill("2026-09-22");
@@ -188,6 +189,15 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       await editor.getByRole("group", { name: "Kegiatan inti", exact: true }).getByRole("button", { name: "Tambah baris" }).click();
       await editor.getByLabel("Jam Kegiatan inti 2").selectOption("08:45");
       await editor.getByLabel("Uraian Kegiatan inti 2").fill("Membereskan peralatan berkebun.");
+      if (viewport.width < 640) {
+        await teacherPage.evaluate(() => window.scrollTo(0, 120));
+        await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
+        const stickyBox = await editor.getByRole("button", { name: "Lanjut" }).boundingBox();
+        expect(stickyBox).not.toBeNull();
+        expect(stickyBox!.x + stickyBox!.width).toBeLessThanOrEqual(viewport.width);
+        expect(stickyBox!.y).toBeGreaterThanOrEqual(0);
+        expect(stickyBox!.y + stickyBox!.height).toBeLessThanOrEqual(viewport.height - 60);
+      }
 
       await editor.getByRole("button", { name: "Lanjut" }).click();
       await expect(editor.getByRole("group", { name: "4. Asesmen", exact: true })).toBeVisible();
@@ -205,10 +215,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 360, height: 800 
       const detailUrl = teacherPage.url();
       const detail = teacherPage.getByRole("article");
       if (viewport.width < 1280) {
+        await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
         await teacherPage
           .getByRole("group", { name: "Tampilan workspace RPH mobile" })
           .getByRole("button", { name: "Pratinjau", exact: true })
           .click();
+        await expect(teacherPage.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(viewport.width);
       }
       await expect(detail.getByText("Draf", { exact: true })).toBeVisible();
       await teacherPage.reload();

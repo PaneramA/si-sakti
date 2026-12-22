@@ -205,6 +205,9 @@ describe("File cache headers and persistent DashboardShell", () => {
       for (const link of linkPropsLog) {
         expect(link.prefetch).toBe(false);
       }
+      const shellRoot = container.firstElementChild;
+      expect(shellRoot?.className).toContain("overflow-x-clip");
+      expect(shellRoot?.className).not.toContain("overflow-x-hidden");
       expect(fetchMock).not.toHaveBeenCalled();
 
       await act(async () => {

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   userFindFirst: vi.fn(),
-  userUpdate: vi.fn(),
+  userUpdateMany: vi.fn(),
   accountUpdateMany: vi.fn(),
   sessionDeleteMany: vi.fn(),
   transaction: vi.fn(),
@@ -18,7 +18,7 @@ vi.stubEnv("BETTER_AUTH_URL", "http://localhost:3000");
 
 vi.mock("../../lib/core/db", () => ({
   db: {
-    user: { findFirst: mocks.userFindFirst, update: mocks.userUpdate },
+    user: { findFirst: mocks.userFindFirst, updateMany: mocks.userUpdateMany },
     account: { updateMany: mocks.accountUpdateMany },
     session: { deleteMany: mocks.sessionDeleteMany },
     $transaction: mocks.transaction,
@@ -32,7 +32,24 @@ import { hashControlledPassword } from "../../lib/core/password-policy";
 describe("Auth speedups, cookieCache, cost 10, and lazy rehash", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.transaction.mockImplementation(async (ops: unknown[]) => ops);
+    mocks.accountUpdateMany.mockResolvedValue({ count: 1 });
+    mocks.userUpdateMany.mockResolvedValue({ count: 1 });
+    mocks.transaction.mockImplementation(
+      async (
+        fnOrOps:
+          | ((tx: {
+              user: { updateMany: typeof mocks.userUpdateMany };
+              account: { updateMany: typeof mocks.accountUpdateMany };
+            }) => Promise<unknown>)
+          | unknown[],
+      ) =>
+        typeof fnOrOps === "function"
+          ? fnOrOps({
+              user: { updateMany: mocks.userUpdateMany },
+              account: { updateMany: mocks.accountUpdateMany },
+            })
+          : fnOrOps,
+    );
   });
 
   it("enables 60-second cookieCache on BetterAuth sessions", () => {
@@ -96,22 +113,36 @@ describe("Auth speedups, cookieCache, cost 10, and lazy rehash", () => {
     await rehashLegacy!("Guru@tk.test", "SandiLama123!");
 
     expect(mocks.transaction).toHaveBeenCalledOnce();
-    expect(mocks.userUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "user-legacy" },
-      }),
-    );
-    const updatedHash = mocks.userUpdate.mock.calls[0][0].data
-      .passwordHash as string;
+    expect(mocks.accountUpdateMany).toHaveBeenCalledWith({
+      where: {
+        userId: "user-legacy",
+        providerId: "credential",
+        password: oldHash,
+      },
+      data: { password: expect.any(String) },
+    });
+    const updatedHash = mocks.accountUpdateMany.mock.calls[0][0].data
+      .password as string;
     expect(getRounds(updatedHash)).toBe(10);
     expect(await compare("SandiLama123!", updatedHash)).toBe(true);
-    expect(mocks.accountUpdateMany).toHaveBeenCalledWith({
-      where: { userId: "user-legacy", providerId: "credential" },
-      data: { password: updatedHash },
+    expect(mocks.userUpdateMany).toHaveBeenCalledWith({
+      where: { id: "user-legacy", passwordHash: oldHash },
+      data: { passwordHash: updatedHash },
     });
     expect(mocks.sessionDeleteMany).not.toHaveBeenCalled();
 
     vi.clearAllMocks();
+    mocks.accountUpdateMany.mockResolvedValue({ count: 0 });
+    mocks.userFindFirst.mockResolvedValue({
+      id: "user-raced",
+      passwordHash: oldHash,
+      accounts: [{ password: oldHash }],
+    });
+    await rehashLegacy!("guru@tk.test", "SandiLama123!");
+    expect(mocks.userUpdateMany).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mocks.accountUpdateMany.mockResolvedValue({ count: 1 });
     mocks.userFindFirst.mockResolvedValue({
       id: "user-modern",
       passwordHash: updatedHash,

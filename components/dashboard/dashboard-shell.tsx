@@ -136,7 +136,7 @@ export function DashboardShell({
   }, [hasSessionCache]);
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#FAF8F5] text-slate-900">
+    <div className="min-h-screen overflow-x-clip bg-[#FAF8F5] text-slate-900">
       <aside
         data-print-hidden
         className="fixed inset-y-0 left-0 z-30 hidden w-68 flex-col border-r border-teal-950/20 bg-gradient-to-b from-[#0F4C49] via-[#0B3937] to-[#082928] p-5 text-white md:flex"

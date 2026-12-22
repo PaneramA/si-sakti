@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 
-import { archivePlan, duplicatePlan } from "../../app/(protected)/rph/workflow-actions";
+import { duplicatePlan, trashPlan } from "../../app/(protected)/rph/workflow-actions";
 import { RphReassignGroupModal } from "./rph-reassign-group-modal";
 
-type RowStatus = "DRAFT" | "READY" | "DONE" | "ARCHIVED";
+type RowStatus = "DRAFT" | "READY" | "DONE";
 
 export function RphRowActions({
   planId,
@@ -38,19 +38,20 @@ export function RphRowActions({
   const [pending, startTransition] = useTransition();
   const detailHref = `/rph/${encodeURIComponent(planId)}`;
 
-  function confirmArchive() {
+  function confirmTrash() {
     if (busy.current) return;
     busy.current = true;
     setFeedback(null);
     startTransition(async () => {
       try {
-        const result = await archivePlan({ planId });
+        const result = await trashPlan({ planId });
         if (!result.ok) {
           setFeedback({ message: result.message, failed: true });
           return;
         }
         setConfirmation(false);
-        setFeedback({ message: "RPH berhasil dihapus dari daftar aktif.", failed: false });
+        setFeedback({ message: "RPH dipindahkan ke Tempat Sampah.", failed: false });
+        router.refresh();
       } catch {
         setFeedback({
           message: "Tidak dapat menghubungi server. Silakan coba lagi.",
@@ -129,7 +130,7 @@ export function RphRowActions({
           </button>
         )}
 
-        {canManageOwn && status !== "ARCHIVED" && (
+        {canManageOwn && (
           <button
             className="inline-flex min-h-8 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 disabled:opacity-60"
             disabled={pending}
@@ -159,13 +160,13 @@ export function RphRowActions({
         >
           <p className="font-semibold text-slate-900">Hapus RPH ini?</p>
           <p className="mt-1 text-slate-600">
-            RPH akan dipindahkan ke arsip dan tetap dapat dilihat atau dicetak.
+            RPH akan dipindahkan ke Tempat Sampah selama 30 hari sebelum dihapus permanen.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               className="min-h-9 rounded-[5px] bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 disabled:opacity-60"
               disabled={pending}
-              onClick={confirmArchive}
+              onClick={confirmTrash}
               type="button"
             >
               {pending ? "Menghapus…" : "Ya, hapus"}

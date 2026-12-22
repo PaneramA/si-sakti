@@ -1,3 +1,5 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -164,21 +166,66 @@ describe("RPH list and group hub", () => {
     expect(html).not.toMatch(/Buat RPH|>Ubah<|Hapus|Duplikat|Arsipkan/);
   });
 
-  it("does not offer delete for archived own plans while keeping Duplikat available", () => {
+  it("shows 3 active status cards, Tempat Sampah badge link, and local draft resume banner when scoped draft exists", async () => {
     const html = renderToStaticMarkup(
       <RphList
+        actorMembershipId="mem-1"
         canManagePlan
         canManageSettings={false}
         currentMembershipId="mem-1"
         filters={{ scope: "mine" }}
         groups={groups}
-        plans={[{ ...plans[0], status: "ARCHIVED" }]}
+        plans={[plans[0]]}
+        schoolId="school-1"
+        trashedCount={3}
       />,
     );
-    expect(html).toContain("Arsip");
-    expect(html).toContain("Duplikat");
-    expect(html).toContain("Cetak");
-    expect(html).not.toContain("Hapus");
+    expect(html).toContain("Draf");
+    expect(html).toContain("Siap digunakan");
+    expect(html).toContain("Selesai");
+    expect(html).not.toContain("Arsip");
+    expect(html).toContain('href="/rph/trash"');
+    expect(html).toContain("Tempat Sampah");
+    expect(html).toContain(">3<");
+    expect(html).toContain("sm:grid-cols-3");
+
+    window.localStorage.setItem(
+      "rph:draft:v1:school-1:mem-1:new",
+      JSON.stringify({
+        values: { theme: "Belum Tersimpan" },
+        currentStage: 1,
+        updatedAtMs: Date.now(),
+        dirty: true,
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    try {
+      (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      await act(async () =>
+        root.render(
+          <RphList
+            actorMembershipId="mem-1"
+            canManagePlan
+            canManageSettings={false}
+            currentMembershipId="mem-1"
+            groupSummaries={groupSummaries}
+            groups={groups}
+            plans={[]}
+            schoolId="school-1"
+            trashedCount={1}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain("Lanjutkan draf lokal terakhir");
+      expect(container.querySelector('a[href="/rph/new"]')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.localStorage.clear();
+    }
   });
 
   it("keeps view-only teachers read-only without create, duplicate, or reassign actions", () => {

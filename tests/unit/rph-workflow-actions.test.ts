@@ -20,6 +20,7 @@ import {
   duplicatePlan,
   reassignPlanGroup,
   restorePlan,
+  saveAutoDraftPlan,
   savePlan,
   trashPlan,
 } from "../../app/(protected)/rph/workflow-actions";
@@ -41,6 +42,13 @@ describe("RPH workflow feedback", () => {
     expect(result).toEqual({ ok: true, value: { id: "plan-1", status: "DRAFT" } });
     expect(JSON.parse(JSON.stringify(result))).toEqual(result);
     expect(actions.saveRphPlan).toHaveBeenCalledWith(input);
+
+    const autoResult = await saveAutoDraftPlan({ ...input, status: "READY" });
+    expect(autoResult).toEqual({ ok: true, value: { id: "plan-1", status: "DRAFT" } });
+    expect(actions.saveRphPlan).toHaveBeenLastCalledWith(
+      { ...input, status: "DRAFT" },
+      { skipRevalidate: true },
+    );
   });
 
   it("turns incomplete READY validation into actionable inline guidance", async () => {

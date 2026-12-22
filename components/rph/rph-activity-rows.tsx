@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ACTIVITY_TIME_OPTIONS,
@@ -52,10 +52,14 @@ export function RphActivityRows({
   onRemoveRowImage?: (rowIndex: number, fileId: string) => void | Promise<void>;
   onChange: (items: RphActivityItem[]) => void;
 }) {
-  const displayRows: RphActivityItem[] =
-    items.length > 0 ? items : [{ time: "", activity: "" }];
+  const displayRows = useMemo<RphActivityItem[]>(
+    () => (items.length > 0 ? items : [{ time: "", activity: "" }]),
+    [items],
+  );
   const latestRowsRef = useRef(displayRows);
-  latestRowsRef.current = displayRows;
+  useEffect(() => {
+    latestRowsRef.current = displayRows;
+  }, [displayRows]);
 
   const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const [uploadingRow, setUploadingRow] = useState<number | null>(null);

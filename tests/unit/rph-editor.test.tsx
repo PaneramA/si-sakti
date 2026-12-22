@@ -14,6 +14,7 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock("../../app/(protected)/rph/workflow-actions", () => ({
   savePlan: actions.savePlan,
+  saveAutoDraftPlan: actions.savePlan,
   duplicatePlan: actions.duplicatePlan,
   trashPlan: actions.trashPlan,
   createObjective: actions.createObjective,
@@ -45,6 +46,12 @@ describe("RPH editor", () => {
     vi.clearAllMocks();
   });
   afterEach(() => {
+    vi.useRealTimers();
+    window.localStorage.clear();
+    Object.defineProperty(window.navigator, "onLine", {
+      value: true,
+      configurable: true,
+    });
     act(() => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
@@ -472,5 +479,179 @@ describe("RPH editor", () => {
     expect(container.querySelector('img[src="/api/files/file-existing-1"]')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(actions.savePlan).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-create empty DB drafts on mount, syncs dirty edits after 1800ms with replaceState, and restores local offline drafts cleanly", async () => {
+    vi.useFakeTimers();
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
+    actions.savePlan.mockResolvedValue({ ok: true, value: { id: "draft-99", status: "DRAFT" } });
+
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-teacher-1"
+          schoolId="school-1"
+        />,
+      ),
+    );
+
+    // Opening /rph/new without editing must NOT save an empty draft
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(actions.savePlan).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("rph:draft:v1:school-1:mem-teacher-1:new")).toBeNull();
+
+    // Typing updates localStorage immediately and auto-saves to server after 1800ms
+    const themeInput = container.querySelector<HTMLInputElement>('input[name="theme"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(themeInput, "Tema Ketik Offline");
+      themeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      themeInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(window.localStorage.getItem("rph:draft:v1:school-1:mem-teacher-1:new")).toContain(
+      "Tema Ketik Offline",
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1700);
+    });
+    expect(actions.savePlan).toHaveBeenCalledTimes(1);
+    expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/rph/draft-99");
+    expect(window.localStorage.getItem("rph:draft:v1:school-1:mem-teacher-1:new")).toBeNull();
+
+    // Offline edit persists locally, restores on remount, and flushes cleanly when back online
+    replaceStateSpy.mockRestore();
+    actions.savePlan.mockClear();
+    Object.defineProperty(window.navigator, "onLine", { value: false, configurable: true });
+    window.localStorage.setItem(
+      "rph:draft:v1:school-1:mem-teacher-1:new",
+      JSON.stringify({
+        values: {
+          ...props,
+          learningGroupId: "group-1",
+          templateId: null,
+          date: "2026-09-16",
+          session: "Pagi",
+          planLabel: "RPH",
+          theme: "Tema Disimpan Offline",
+          subtheme: "",
+          durationMinutes: 90,
+          opening: "",
+          openingItems: [],
+          mainActivities: "",
+          mainActivityItems: [],
+          closing: "",
+          closingItems: [],
+          materials: "",
+          assessmentFocus: "",
+          assessmentTechniques: "",
+          objectiveIds: [],
+          status: "DRAFT",
+          reflectionSuccess: null,
+          reflectionResponse: null,
+          reflectionFollowUp: null,
+        },
+        currentStage: 0,
+        updatedAtMs: Date.now(),
+        dirty: true,
+      }),
+    );
+
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-teacher-1"
+          key="offline-remount"
+          schoolId="school-1"
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Draf lokal dipulihkan");
+    expect(container.textContent).toContain("Offline — tersimpan di perangkat");
+    expect(container.querySelector<HTMLInputElement>('input[name="theme"]')?.value).toBe(
+      "Tema Disimpan Offline",
+    );
+
+    // Clicking "Mulai ulang draf" discards restored draft without touching server
+    const resetBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "Mulai ulang draf",
+    )!;
+    await act(async () => resetBtn.click());
+    expect(window.localStorage.getItem("rph:draft:v1:school-1:mem-teacher-1:new")).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('input[name="theme"]')?.value).toBe("");
+    expect(actions.savePlan).not.toHaveBeenCalled();
+  });
+
+  it("shares a single ensureSavedDraftId lock when concurrent photo upload and timer fire", async () => {
+    vi.useFakeTimers();
+    let resolveCreate!: (val: { ok: true; value: { id: string; status: "DRAFT" } }) => void;
+    let calls = 0;
+    actions.savePlan.mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, value: { id: "draft-single-lock", status: "DRAFT" } });
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ file: { id: "file-concurrent" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await act(async () =>
+      root.render(
+        <RphEditor
+          {...props}
+          actorMembershipId="mem-teacher-2"
+          schoolId="school-1"
+        />,
+      ),
+    );
+
+    // Type to make draft dirty, navigate to Stage 3, trigger photo upload while 1800ms timer ticks
+    const themeInput = container.querySelector<HTMLInputElement>('input[name="theme"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(themeInput, "Tema Concurrent");
+      themeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      themeInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await goToStage(3);
+
+    const fileInput = container.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Unggah foto Kegiatan inti 1"]',
+    )!;
+    const rawFile = new File(["raw"], "foto.webp", { type: "image/webp" });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { value: [rawFile], configurable: true });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    // Only 1 create call should be in-flight even after debounce timer elapsed
+    expect(calls).toBe(1);
+
+    await act(async () => {
+      resolveCreate({ ok: true, value: { id: "draft-single-lock", status: "DRAFT" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Never sends id: undefined a second time
+    const createCallsWithoutId = actions.savePlan.mock.calls.filter(
+      (call) => !call[0]?.id,
+    );
+    expect(createCallsWithoutId).toHaveLength(1);
   });
 });

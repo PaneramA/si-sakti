@@ -9,7 +9,7 @@ const routerMock = vi.hoisted(() => ({
 }));
 
 const actions = vi.hoisted(() => ({
-  archivePlan: vi.fn(),
+  trashPlan: vi.fn(),
   duplicatePlan: vi.fn(),
   reassignPlanGroup: vi.fn(),
 }));
@@ -19,7 +19,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("../../app/(protected)/rph/workflow-actions", () => ({
-  archivePlan: actions.archivePlan,
+  trashPlan: actions.trashPlan,
   duplicatePlan: actions.duplicatePlan,
   reassignPlanGroup: actions.reassignPlanGroup,
 }));
@@ -32,7 +32,7 @@ describe("RPH row actions", () => {
 
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    actions.archivePlan.mockReset();
+    actions.trashPlan.mockReset();
     actions.duplicatePlan.mockReset();
     actions.reassignPlanGroup.mockReset();
     routerMock.push.mockReset();
@@ -48,27 +48,27 @@ describe("RPH row actions", () => {
     container.remove();
   });
 
-  it("requires confirmation before archiving an owned plan", async () => {
-    actions.archivePlan.mockResolvedValue({ ok: true, value: null });
+  it("requires confirmation before moving an owned plan to Trash and refreshes router", async () => {
+    actions.trashPlan.mockResolvedValue({ ok: true, value: null });
     await act(async () =>
       root.render(<RphRowActions canManageOwn planId="plan-1" status="READY" />),
     );
 
     const button = [...container.querySelectorAll("button")].find((item) => item.textContent === "Hapus")!;
     await act(async () => button.click());
-    expect(actions.archivePlan).not.toHaveBeenCalled();
+    expect(actions.trashPlan).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Hapus RPH ini?");
     expect(container.querySelector('[aria-label="Konfirmasi hapus RPH"]')?.className).not.toContain("absolute");
 
     const confirm = [...container.querySelectorAll("button")].find((item) => item.textContent === "Ya, hapus")!;
     await act(async () => confirm.click());
 
-    expect(actions.archivePlan).toHaveBeenCalledWith({ planId: "plan-1" });
-    expect(container.textContent).toContain("RPH berhasil dihapus dari daftar aktif.");
+    expect(actions.trashPlan).toHaveBeenCalledWith({ planId: "plan-1" });
+    expect(routerMock.refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps confirmation open and shows safe feedback when archive fails", async () => {
-    actions.archivePlan.mockResolvedValue({ ok: false, message: "Tidak dapat menghapus RPH." });
+  it("keeps confirmation open and shows safe feedback when trashPlan fails", async () => {
+    actions.trashPlan.mockResolvedValue({ ok: false, message: "Tidak dapat menghapus RPH." });
     await act(async () =>
       root.render(<RphRowActions canManageOwn planId="plan-1" status="READY" />),
     );

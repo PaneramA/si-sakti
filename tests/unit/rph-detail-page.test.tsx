@@ -21,16 +21,16 @@ vi.mock("next/navigation", () => ({
 
 import RphPlanPage from "../../app/(protected)/rph/[id]/page";
 
-describe("archived RPH detail page", () => {
+describe("RPH detail page workspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getRphEditorData.mockResolvedValue({
-      canEditPlan: true,
+      canEditPlan: false,
       groups: [{ id: "group-1", name: "Kelompok B" }],
       objectives: [{ id: "objective-1", code: "JD-01", title: "Mengenal lingkungan" }],
       templates: [],
       plan: {
-        id: "plan-archived",
+        id: "plan-readonly",
         schoolId: "school-1",
         learningGroupId: "group-1",
         creatorMembershipId: "membership-1",
@@ -47,7 +47,7 @@ describe("archived RPH detail page", () => {
         materials: "Tanaman",
         assessmentFocus: "Rasa ingin tahu",
         assessmentTechniques: "Observasi",
-        status: "ARCHIVED",
+        status: "DONE",
         reflectionSuccess: null,
         reflectionResponse: null,
         reflectionFollowUp: null,
@@ -59,16 +59,16 @@ describe("archived RPH detail page", () => {
     });
   });
 
-  it("keeps archived content printable without rendering mutation controls", async () => {
+  it("keeps read-only plan content printable without rendering mutation controls", async () => {
     const html = renderToStaticMarkup(
-      await RphPlanPage({ params: Promise.resolve({ id: "plan-archived" }) }),
+      await RphPlanPage({ params: Promise.resolve({ id: "plan-readonly" }) }),
     );
 
-    for (const text of ["Kebun sekolah", "Arsip", "Cetak / Simpan PDF"]) {
+    for (const text of ["Kebun sekolah", "Selesai", "Cetak / Simpan PDF"]) {
       expect(html).toContain(text);
     }
     expect(html).not.toMatch(
-      /Editor RPH|Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Arsipkan RPH/,
+      /Editor RPH|Simpan draf|Tandai siap digunakan|Tandai selesai|Simpan refleksi|Duplikasi RPH|Hapus RPH/,
     );
     expect(html).not.toContain(">Edit<");
   });

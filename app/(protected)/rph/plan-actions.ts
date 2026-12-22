@@ -314,7 +314,8 @@ async function replaceObjectives(
 
 export async function saveRphPlan(
   input: SaveRphPlanInput,
-): Promise<{ id: string; status: RphPlanStatus }> {
+  options?: { skipRevalidate?: boolean },
+): Promise<{ id: string; status: "DRAFT" | "READY" | "DONE" }> {
   await requirePlanManager();
   const rawParsed = planSchema.parse(input);
   const parsed = {
@@ -416,7 +417,9 @@ export async function saveRphPlan(
   );
 
   await unlinkStorageFiles(result.storageKeysToUnlink);
-  refreshRph(result.id);
+  if (!(options?.skipRevalidate && result.status === "DRAFT")) {
+    refreshRph(result.id);
+  }
   return { id: result.id, status: result.status };
 }
 

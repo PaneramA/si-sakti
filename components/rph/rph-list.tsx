@@ -4,16 +4,17 @@ import type { RphGroupSummary } from "../../lib/rph/rph";
 import { PlusIcon } from "../ui/icons";
 import { CollapsibleFilter, MobileActionBar } from "../ui/mobile-controls";
 import { RphGroupHub } from "./rph-group-hub";
+import { RphLocalDraftBanner } from "./rph-local-draft-banner";
 import { RphRowActions } from "./rph-row-actions";
+import {
+  formatRphDate,
+  statusLabels,
+  statusPillClasses,
+  type PlanStatus,
+} from "./rph-status";
 
-export const statusLabels = {
-  DRAFT: "Draf",
-  READY: "Siap digunakan",
-  DONE: "Selesai",
-  ARCHIVED: "Arsip",
-} as const;
+export { formatRphDate, statusLabels, type PlanStatus };
 
-export type PlanStatus = keyof typeof statusLabels;
 export type RphFilters = {
   status?: PlanStatus;
   learningGroupId?: string;
@@ -21,13 +22,6 @@ export type RphFilters = {
   to?: Date;
   view?: "all";
   scope?: "mine";
-};
-
-const statusPillClasses: Record<PlanStatus, string> = {
-  DRAFT: "bg-stone-100 text-stone-700 ring-1 ring-stone-200",
-  READY: "bg-teal-50 text-[#0F5C58] ring-1 ring-teal-200/80",
-  DONE: "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/80",
-  ARCHIVED: "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80",
 };
 
 export function parseRphFilters(
@@ -73,13 +67,6 @@ export function isRphHubMode(filters: RphFilters): boolean {
   );
 }
 
-export function formatRphDate(value: string) {
-  return new Intl.DateTimeFormat("id-ID", {
-    dateStyle: "long",
-    timeZone: "UTC",
-  }).format(new Date(`${value}T00:00:00.000Z`));
-}
-
 export type ListPlan = {
   id: string;
   date: string;
@@ -100,6 +87,9 @@ export function RphList({
   groups,
   groupSummaries = [],
   currentMembershipId = "",
+  schoolId = "",
+  actorMembershipId = "",
+  trashedCount = 0,
   canManagePlan,
   canManageSettings,
   filters = {},
@@ -108,6 +98,9 @@ export function RphList({
   groups: Array<{ id: string; name: string }>;
   groupSummaries?: RphGroupSummary[];
   currentMembershipId?: string;
+  schoolId?: string;
+  actorMembershipId?: string;
+  trashedCount?: number;
   canManagePlan: boolean;
   canManageSettings: boolean;
   filters?: RphFilters;
@@ -199,6 +192,19 @@ export function RphList({
                 <span>Buat RPH</span>
               </Link>
             )}
+            {(canManagePlan || canManageSettings) && (
+              <Link
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-stone-50 sm:text-sm"
+                href="/rph/trash"
+              >
+                <span>Tempat Sampah</span>
+                {trashedCount > 0 && (
+                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 tabular-nums">
+                    {trashedCount}
+                  </span>
+                )}
+              </Link>
+            )}
             {canManageSettings && (
               <Link
                 className="inline-flex min-h-10 items-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F5C58] transition hover:bg-teal-50 sm:text-sm"
@@ -210,6 +216,13 @@ export function RphList({
           </div>
         </header>
 
+        {canManagePlan && schoolId && actorMembershipId && (
+          <RphLocalDraftBanner
+            actorMembershipId={actorMembershipId}
+            schoolId={schoolId}
+          />
+        )}
+
         {hubMode ? (
           <RphGroupHub
             canManagePlan={canManagePlan}
@@ -220,7 +233,7 @@ export function RphList({
           <>
             <section
               aria-label="Ringkasan status"
-              className="flex snap-x snap-mandatory gap-2.5 overflow-x-auto pb-1 sm:grid sm:grid-cols-4 sm:overflow-visible sm:pb-0"
+              className="flex snap-x snap-mandatory gap-2.5 overflow-x-auto pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible sm:pb-0"
             >
               {Object.entries(statusLabels).map(([status, label]) => (
                 <div
@@ -401,9 +414,9 @@ export function RphList({
 
                         <div className="xl:flex xl:items-center xl:px-3.5 xl:py-2.5">
                           <span
-                            className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusPillClasses[plan.status]}`}
+                            className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusPillClasses[plan.status] ?? statusPillClasses.READY}`}
                           >
-                            {statusLabels[plan.status]}
+                            {statusLabels[plan.status] ?? "Siap digunakan"}
                           </span>
                         </div>
 

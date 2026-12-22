@@ -36,15 +36,9 @@ describe("optimizeImageFileIfNeeded (WebP compression)", () => {
     globalThis.Image = MockImage as unknown as typeof Image;
 
     const drawImage = vi.fn();
-    const toBlob = vi.fn(
-      (
-        callback: BlobCallback,
-        _type?: string,
-        _quality?: number,
-      ) => {
-        callback(options.exportedBlob);
-      },
-    );
+    const toBlob = vi.fn((callback: BlobCallback) => {
+      callback(options.exportedBlob);
+    });
     const canvas = {
       width: 0,
       height: 0,

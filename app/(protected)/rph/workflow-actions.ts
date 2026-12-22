@@ -53,6 +53,12 @@ export async function savePlan(input: SaveRphPlanInput) {
   return feedback(() => saveRphPlan(input));
 }
 
+export async function saveAutoDraftPlan(input: SaveRphPlanInput) {
+  return feedback(() =>
+    saveRphPlan({ ...input, status: "DRAFT" }, { skipRevalidate: true }),
+  );
+}
+
 export async function duplicatePlan(input: { planId: string; date?: string; session?: string }) {
   return feedback(() => duplicateRphPlan(input));
 }
@@ -68,9 +74,6 @@ export async function restorePlan(input: { planId: string }) {
 export async function deletePlanPermanently(input: { planId: string }) {
   return feedback(async () => { await permanentlyDeleteTrashedRphPlan(input); return null; });
 }
-
-/** @deprecated Temporary alias removed in Task 6 once UI rows migrate to trashPlan. */
-export const archivePlan = trashPlan;
 
 export async function createObjective(input: CreateTeacherLearningObjectiveInput) {
   return feedback(() => createTeacherLearningObjective(input), "__ISSUE__");
